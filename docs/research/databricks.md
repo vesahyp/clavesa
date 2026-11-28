@@ -27,7 +27,7 @@ the last section.
 
 ## What clavesa is today
 
-- **Engine:** PySpark 4.0.2 with Delta Lake 4.0.0, one runner image for every
+- **Engine:** PySpark 4.0.2 with Delta Lake 4.4.1 and the Unity Catalog Spark connector 0.6.0 (since 2026-11-28), one runner image for every
   target (ADR-012, ADR-018).
 - **Compute:** local Docker, AWS Lambda, Fargate, EMR Serverless. The user
   picks the target per transform. The north star is cost per billion records.
@@ -54,7 +54,7 @@ Yes. Each line is marked **[docs]** (verified in the Databricks docs on
 | Prerequisites | Metastore setting "External data access" on. Grant `EXTERNAL USE SCHEMA` on the schema, `EXTERNAL USE LOCATION` for path access, and `SELECT`, `MODIFY`, `CREATE` as needed. | [docs] Unity REST |
 | Iceberg path | UC also has an Iceberg REST catalog with read, write and create. Clavesa is Delta-only (ADR-018), so this path is out of scope. | [docs] external access |
 | No-change path | UC can federate an AWS Glue catalog (catalog federation). Writes then stay outside UC. | [docs] page listed; [assumed] that the foreign tables are read-only in UC |
-| Delta 4.3.0 ships a build for Spark 4.0 | The docs example uses `delta-spark_4.1_2.13:4.3.0`. Clavesa may need Spark 4.1. | [assumed] |
+| Delta 4.3.0 ships a build for Spark 4.0 | Yes: `delta-spark_4.0_2.13` 4.3.0 to 4.4.1 and `unitycatalog-spark_4.0_2.13` 0.5.0 and later are on Maven Central. Spark 4.1 is not needed. | [tested] 2026-11-28, the runner image builds and runs on Delta 4.4.1 + UC 0.6.0 |
 
 Limits on external writers **[docs]**:
 
@@ -140,7 +140,7 @@ Gaps:
 | Writes by S3 path with `S3SingleDriverLogStore` | Fine for external tables. A managed table needs catalog commits through the UC client. | External tables only in the first version. |
 | Clavesa's own `OPTIMIZE`, `VACUUM`, `ALTER TABLE ... CLUSTER BY` (runner maintenance ops) | Not allowed on managed tables. | Keep them for external tables; switch them off for managed tables. |
 | Change Data Feed set as a `delta.*` default property | External clients cannot change `delta.*` properties after create. | Set it in `CREATE TABLE`. **[assumed]** that this is allowed. |
-| Delta 4.0.0 | Below the 4.3.0 minimum. | Upgrade Delta, and maybe Spark to 4.1. |
+| Delta 4.0.0 | Was below the 4.3.0 minimum. | Done 2026-11-28: Delta 4.4.1 and the UC connector 0.6.0, Spark stays 4.0.2. |
 | Lineage held only in clavesa's own tables | Databricks UI shows no edge into clavesa tables. | Push external lineage after each successful node. Keep clavesa's tables too. |
 | Any second writer on a clavesa table | Databricks warns of corruption. | ADR-016 schema ownership already gives one writer per schema. Make that a rule: a clavesa schema in UC takes no Databricks writes. |
 

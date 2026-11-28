@@ -36,8 +36,9 @@ import (
 //
 // Note: this type does NOT spawn its own docker container. It depends on
 // PersistentQueryRunner (already alive when `clavesa ui` is up) for
-// the underlying warm worker; if the warm worker is down or spawning, every
-// op fails fast with a clear error.
+// the underlying warm worker. Starting a new REPL waits for the warm worker
+// and starts it again when it is gone (it exits by itself when idle); the
+// other ops fail fast with a clear error when it is down.
 type notebookSessionRunner struct {
 	warm   *PersistentQueryRunner
 	httpC  *http.Client
@@ -220,13 +221,8 @@ func (r *notebookSessionRunner) getOrSpawn(ctx context.Context, notebookID, ware
 	}
 	r.mu.Unlock()
 
-	base := r.warm.WarmWorkerBaseURL(warehouse)
-	if base == "" {
-		return nil, fmt.Errorf("warm worker for warehouse %q not ready (notebooks need the warm Spark Connect container alive)", warehouse)
-	}
-
 	reqBody, _ := json.Marshal(map[string]string{"notebook_id": notebookID})
-	resp, err := r.post(ctx, base+"/repl/spawn", reqBody)
+	resp, err := r.postSpawn(ctx, warehouse, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("spawn repl: %w", err)
 	}
@@ -264,6 +260,29 @@ func (r *notebookSessionRunner) getOrSpawn(ctx context.Context, notebookID, ware
 	return sess, nil
 }
 
+// postSpawn POSTs /repl/spawn to the warm worker for warehouse, starting
+// the worker when none is tracked. The warm server exits by itself after
+// CLAVESA_QUERY_SERVER_IDLE_SECONDS without a request, so a worker the map
+// still holds can be gone: on a refused or reset connection it is evicted
+// and started again once, the same as PersistentQueryRunner.Run. A new
+// REPL has no state to lose, so the retry is safe here.
+func (r *notebookSessionRunner) postSpawn(ctx context.Context, warehouse string, body []byte) ([]byte, error) {
+	w, err := r.warm.getOrSpawn(ctx, warehouse)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := r.post(ctx, fmt.Sprintf("http://127.0.0.1:%d/repl/spawn", w.port), body)
+	if err == nil || !isConnRefused(err) {
+		return resp, err
+	}
+	r.warm.evict(warehouse, w)
+	w2, err2 := r.warm.getOrSpawn(ctx, warehouse)
+	if err2 != nil {
+		return nil, err2
+	}
+	return r.post(ctx, fmt.Sprintf("http://127.0.0.1:%d/repl/spawn", w2.port), body)
+}
+
 // RunCell forwards one cell to its notebook's REPL and returns the CellResult.
 // Blocks the caller until the cell completes (or fails / times out via the
 // runner-side _CELL_TIMEOUT_S of 600 seconds).
@@ -283,6 +302,18 @@ func (r *notebookSessionRunner) RunCell(ctx context.Context, notebookID, warehou
 	})
 	resp, err := r.post(ctx, fmt.Sprintf("%s/repl/%s/cell", base, sess.replID), body)
 	if err != nil {
+		if isConnRefused(err) {
+			// The warm worker and this REPL with it are gone. Forget the
+			// session so the next run starts a new one instead of failing
+			// again on the same dead port. The cell is not run again: the
+			// new REPL would not have the state the earlier cells made.
+			r.mu.Lock()
+			if cur, ok := r.sessions[notebookID]; ok && cur == sess {
+				delete(r.sessions, notebookID)
+			}
+			r.mu.Unlock()
+			return nil, fmt.Errorf("run cell: the notebook session ended (warm Spark worker stopped); run the cell again to start a new session: %w", err)
+		}
 		return nil, fmt.Errorf("run cell: %w", err)
 	}
 	var cr CellResult

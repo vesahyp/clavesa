@@ -158,6 +158,29 @@ cleanup() {
       docker network rm "clavesa-net-$ws_hash" >/dev/null 2>&1 || true
     fi
   fi
+  # Every other container a clavesa command started for this workspace
+  # (the warm query server, notebook and runner helpers) carries the
+  # clavesa.workspace=<abs root> label. A CLI that is killed or hangs never
+  # stops them (2026-11-24: a 657 MB warm server ran 6 hours), so remove
+  # them all by label, matching the root as written and with symlinks
+  # resolved (macOS /var -> /private/var).
+  if [[ -n "$WORK" ]] && command -v docker >/dev/null; then
+    # An empty root would make the pattern "/*" and match every
+    # workspace on the machine, so each root must be a non-empty path
+    # other than "/" (real_work is empty when $WORK is already gone).
+    local real_work cid label root
+    real_work="$(cd "$WORK" 2>/dev/null && pwd -P || true)"
+    while read -r cid label; do
+      [[ -n "$cid" && -n "$label" ]] || continue
+      for root in "$WORK" "$real_work"; do
+        [[ -n "$root" && "$root" != "/" ]] || continue
+        if [[ "$label" == "$root" || "$label" == "$root"/* ]]; then
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          break
+        fi
+      done
+    done < <(docker ps -a --filter label=clavesa.workspace --format '{{.ID}} {{.Label "clavesa.workspace"}}' 2>/dev/null || true)
+  fi
   if [[ "$SUCCESS" == 1 ]]; then
     [[ -n "$WORK" ]] && rm -rf "$WORK"
   elif [[ -n "$WORK" ]]; then

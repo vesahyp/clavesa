@@ -107,7 +107,7 @@ FAIL
 
 - **Pass**: every day is in both tables, every number is equal, and the columns match. Exit status 0.
 - **Fail**: anything else. Exit status 1, so a cron job can alert on it. Sums are exact (each value is summed as `decimal(38,6)`), so a difference is a real difference.
-- **Cost**: it runs in the local runner container (Docker) against the cloud: Spark reads both Delta tables directly, a managed table through credentials Unity Catalog vends. No DBUs, no warehouse.
+- **Cost**: it runs in the local runner container (Docker) against the cloud: Spark reads both Delta tables directly, a managed table through credentials Unity Catalog vends. A managed table with catalog commits (the `catalogManaged` feature) is read by name through the Unity Catalog Spark connector, which gets its newest commits from the catalog and vends its own credentials. The connector has no read-only mode, so clavesa reads such a table only when its service principal cannot write it: no `MODIFY` or `ALL PRIVILEGES` on it (also not through its schema or catalog), and not its owner. The preflight checks this. No DBUs, no warehouse.
 
 Run it every day after both steps have run, for example from cron (jeeves' `scripts/cronrun` pushes to the phone when it exits non-zero). A `missing in existing` or `missing in shadow` for today usually means one of the two has not run yet; anything else is a difference to explain before the switch.
 

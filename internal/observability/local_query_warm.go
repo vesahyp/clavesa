@@ -49,6 +49,10 @@ type PersistentQueryRunner struct {
 	httpC         *http.Client
 	healthCtx     time.Duration // how long to wait for /healthz before giving up
 
+	// spawnFn replaces spawn. Test-only (no docker in unit tests); nil in
+	// production.
+	spawnFn func(ctx context.Context, warehouse string) (string, int, error)
+
 	mu      sync.Mutex
 	workers map[string]*warmWorker
 	closed  bool
@@ -362,7 +366,11 @@ func (p *PersistentQueryRunner) getOrSpawn(ctx context.Context, warehouse string
 	p.mu.Unlock()
 
 	w.once.Do(func() {
-		w.containerID, w.port, w.spawnErr = p.spawn(ctx, warehouse)
+		spawn := p.spawn
+		if p.spawnFn != nil {
+			spawn = p.spawnFn
+		}
+		w.containerID, w.port, w.spawnErr = spawn(ctx, warehouse)
 	})
 	if w.spawnErr != nil {
 		// A failed sync.Once is permanent for that *warmWorker. Remove it
@@ -777,7 +785,11 @@ func isConnRefused(err error) bool {
 		return false
 	}
 	s := err.Error()
-	return strings.Contains(s, "connection refused") || strings.Contains(s, "EOF")
+	// "connection reset": the warm server exits by itself after
+	// CLAVESA_QUERY_SERVER_IDLE_SECONDS, and a connection it accepted but
+	// had not yet served is reset when it goes.
+	return strings.Contains(s, "connection refused") || strings.Contains(s, "EOF") ||
+		strings.Contains(s, "connection reset")
 }
 
 // shouldRespawn decides whether a /query error means the worker is

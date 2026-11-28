@@ -218,6 +218,123 @@ func (m *memStore) Put(_ context.Context, name string, body []byte) error {
 	return nil
 }
 
+// openerFunc is an Opener that is safe for concurrent refreshes.
+type openerFunc func(context.Context, Entry) (*Workspace, error)
+
+func (f openerFunc) Open(ctx context.Context, e Entry) (*Workspace, error) { return f(ctx, e) }
+
+// TestRefreshAllConcurrent: the daily refresh runs every cloud workspace
+// at the same time and stores each summary under its own workspace. A
+// workspace still running near the invocation's deadline is stopped and
+// logged with RefreshFailedMarker before Lambda would kill the invocation
+// (2026-11-26: a 120 s timeout with no marker line).
+func TestRefreshAllConcurrent(t *testing.T) {
+	reg, err := ParseRegistry([]byte(`[
+ {"name":"a","kind":"cloud","account":"699166197771","region":"eu-north-1","reader_role_arn":"arn:aws:iam::699166197771:role/clavesa-ui-reader-a","bucket":"a-clavesa"},
+ {"name":"b","kind":"cloud","account":"699166197771","region":"eu-north-1","reader_role_arn":"arn:aws:iam::699166197771:role/clavesa-ui-reader-b","bucket":"b-clavesa"},
+ {"name":"slow","kind":"cloud","account":"471112936790","region":"eu-north-1","reader_role_arn":"arn:aws:iam::471112936790:role/clavesa-ui-reader-slow","bucket":"slow-clavesa"}
+]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started sync.WaitGroup
+	started.Add(2)
+	op := openerFunc(func(_ context.Context, e Entry) (*Workspace, error) {
+		return &Workspace{Entry: e, Summarize: func(ctx context.Context) (*service.WorkspaceSummary, error) {
+			if e.Name == "slow" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			// a and b each wait for the other: only a concurrent refresh ends.
+			started.Done()
+			started.Wait()
+			return &service.WorkspaceSummary{Name: e.Name, Status: "ok", GeneratedAt: time.Now().UTC().Format(time.RFC3339)}, nil
+		}}, nil
+	})
+	store := newMemStore()
+	s := NewServer(reg, service.HostedWellKnown{}, store, op)
+	var mu sync.Mutex
+	var logs []string
+	s.Logf = func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() }
+
+	deadline := time.Now().Add(refreshMargin + 300*time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	err = s.Refresh(ctx, RefreshTarget{All: true})
+	if time.Now().After(deadline) {
+		t.Error("the refresh ran past the invocation's deadline")
+	}
+	if err == nil || !strings.Contains(err.Error(), "slow") || strings.Contains(err.Error(), "a:") {
+		t.Errorf("err = %v, want only the slow workspace", err)
+	}
+	for _, n := range []string{"a", "b"} {
+		var sum service.WorkspaceSummary
+		if json.Unmarshal(store.objs[n], &sum) != nil || sum.Name != n {
+			t.Errorf("stored %s = %s, want its own summary", n, store.objs[n])
+		}
+	}
+	if store.objs["slow"] != nil {
+		t.Error("the stopped workspace stored a summary")
+	}
+	var marked bool
+	for _, l := range logs {
+		marked = marked || strings.HasPrefix(l, RefreshFailedMarker+" workspace=slow:")
+	}
+	if !marked {
+		t.Errorf("logs = %v, want a %s line for slow", logs, RefreshFailedMarker)
+	}
+}
+
+// TestRefreshRetryStopsBeforeDeadline: an event refresh waits for its
+// run with up to RetryAttempts summaries. When the time left cannot hold
+// another attempt, it stores the summary it has rather than run out of
+// time with nothing stored (2026-11-25: two web-traffic attempts took
+// 91 s of the 120 s Lambda timeout).
+func TestRefreshRetryStopsBeforeDeadline(t *testing.T) {
+	reg, _ := ParseRegistry([]byte(smoke2Registry))
+	store := newMemStore()
+	calls := 0
+	op := &fakeOpener{ws: &Workspace{Summarize: func(ctx context.Context) (*service.WorkspaceSummary, error) {
+		calls++
+		select { // each attempt takes 200 ms; the run never shows up
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &service.WorkspaceSummary{Name: "smoke2", Status: "ok", GeneratedAt: time.Now().UTC().Format(time.RFC3339)}, nil
+	}}}
+	s := NewServer(reg, service.HostedWellKnown{}, store, op)
+	s.RetryWait = 100 * time.Millisecond
+	s.RetryAttempts = 20
+	var logs []string
+	s.Logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+
+	// 700 ms after the margin: two attempts and their wait fit, a third does not.
+	deadline := time.Now().Add(refreshMargin + 700*time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	smArn := "arn:aws:states:eu-north-1:699166197771:stateMachine:clavesa-smoke2-taxi"
+	ev := sfnEvent("699166197771", smArn, "SUCCEEDED")
+	ev.Time = time.Now().Add(-time.Minute)
+	raw, _ := json.Marshal(ev)
+	if _, err := s.Invoke(ctx, raw); err != nil {
+		t.Fatalf("the refresh failed (%v); it must store what it has. logs: %v", err, logs)
+	}
+	if store.puts != 1 {
+		t.Errorf("%d puts, want the summary stored once", store.puts)
+	}
+	if calls < 2 || calls >= s.RetryAttempts {
+		t.Errorf("%d attempts, want it to retry and then stop for the deadline", calls)
+	}
+	var said bool
+	for _, l := range logs {
+		said = said || strings.Contains(l, "no time for another")
+	}
+	if !said {
+		t.Errorf("logs = %v, want the reason it stopped", logs)
+	}
+}
+
 type fakeOpener struct {
 	ws     *Workspace
 	opens  int

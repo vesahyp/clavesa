@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vesahyp/clavesa/internal/bundle"
 )
 
 const exampleBundle = "../../testdata/bundles/daily_sales"
@@ -71,5 +73,31 @@ func TestBundleSwitchStepsGolden(t *testing.T) {
 	want, _ := os.ReadFile(p)
 	if got != string(want) {
 		t.Errorf("switch steps differ from %s (UPDATE_GOLDEN=1 rewrites):\n%s", p, got)
+	}
+	// The example's only run_job_task starts a job of the same bundle, so
+	// no Databricks permission is printed.
+	if strings.Contains(got, "CAN_MANAGE_RUN") {
+		t.Errorf("CAN_MANAGE_RUN printed for a clavesa job of the same bundle:\n%s", got)
+	}
+}
+
+// CAN_MANAGE_RUN is named only for a run_job_task that starts a
+// Databricks job (run-now), not one of the same bundle.
+func TestRunJobTasksPermissionOnlyForDatabricksJobs(t *testing.T) {
+	jf := &bundle.JobFile{Job: "daily", Order: []string{"a", "weekly", "notify", "off"}, Tasks: map[string]*bundle.JobTask{
+		"a":      {Key: "a", Type: "sql"},
+		"weekly": {Key: "weekly", Type: "run_job", Job: &bundle.JobFile{Job: "weekly_report"}},
+		"notify": {Key: "notify", Type: "run_job", Task: map[string]any{"run_job_task": map[string]any{"job_id": 123}}},
+		"off":    {Key: "off", Type: "run_job", Disabled: true, Task: map[string]any{"run_job_task": map[string]any{"job_id": 9}}},
+	}}
+	got := runJobTasks(jf)
+	if len(got) != 2 {
+		t.Fatalf("got %q", got)
+	}
+	if strings.Contains(got[0], "CAN_MANAGE_RUN") || !strings.Contains(got[0], "job weekly_report of this bundle") {
+		t.Errorf("same-bundle job: %q", got[0])
+	}
+	if !strings.Contains(got[1], "Databricks job 123 with run-now") || !strings.Contains(got[1], "CAN_MANAGE_RUN") {
+		t.Errorf("Databricks job: %q", got[1])
 	}
 }

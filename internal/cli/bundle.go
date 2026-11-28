@@ -410,8 +410,9 @@ func newBundleSwitchCmd() *cobra.Command {
 		Short: "Print the steps and the exact SQL that switch a job's tables from Databricks to clavesa (runs nothing)",
 		Long: `Print, table by table and in order, the switch of a job from its Databricks
 target to its clavesa target: the history copy, pausing the Databricks job,
-the name swap for managed tables, the grants, and the bundle change
-(shadow: false, replaces_job) with the deploy. Clavesa runs nothing in
+the name swap for managed tables, the grants, how the jobs that come next
+start (a run_job_task at the end of the job is the recommended way), and
+the bundle change (shadow: false, replaces_job) with the deploy. Clavesa runs nothing in
 Databricks; a person who can run SQL there does those steps.
 
   clavesa bundle switch -t aws --job daily_sales --databricks-target prod`,

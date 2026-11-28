@@ -224,7 +224,7 @@ data "aws_subnet" "fargate_first" {
 	fmt.Fprintf(b, "      { name = \"CLAVESA_FARGATE\", value = \"1\" },\n")
 	fmt.Fprintf(b, "      { name = \"CLAVESA_COMPUTE\", value = \"fargate\" },\n")
 	fmt.Fprintf(b, "      { name = \"CLAVESA_COMPUTE_MEMORY_MB\", value = tostring(var.fargate_memory_gb * 1024) },\n")
-	fmt.Fprintf(b, "      { name = \"CLAVESA_JVM_HEAP_MB\", value = tostring(floor(var.fargate_memory_gb * 1024 * 0.75)) },\n")
+	fmt.Fprintf(b, "      { name = \"CLAVESA_JVM_HEAP_MB\", value = tostring(max(512, min(floor(var.fargate_memory_gb * 1024 * 0.75), var.fargate_memory_gb * 1024 - var.runner_memory_overhead_mb))) },\n")
 	fmt.Fprintf(b, "      { name = \"CLAVESA_BUNDLE_URI\", value = \"s3://${%s}/${local.fargate_bundle_key}\" },\n", p.BucketExpr)
 	fmt.Fprintf(b, "      { name = \"AWS_REGION\", value = data.aws_region.fargate.region },\n")
 	fmt.Fprintf(b, "    ])\n")

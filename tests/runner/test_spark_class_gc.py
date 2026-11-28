@@ -77,5 +77,27 @@ class SparkClassGC(unittest.TestCase):
         self.assertEqual(gc_flags(args), ["-XX:+UseSerialGC"])
 
 
+def xmx(args: list[str]) -> str:
+    return [a for a in args if a.startswith("-Xmx")][0]
+
+
+class SparkClassHeapFallback(unittest.TestCase):
+    """With CLAVESA_JVM_HEAP_MB unset the heap follows the Terraform formula
+    max(512, min(1024, memory - 1472)), not 75% of memory."""
+
+    def test_lambda_3008_is_1024(self):
+        self.assertEqual(xmx(run({"AWS_LAMBDA_FUNCTION_MEMORY_SIZE": "3008"})), "-Xmx1024m")
+
+    def test_lambda_10240_is_capped_at_1024(self):
+        self.assertEqual(xmx(run({"AWS_LAMBDA_FUNCTION_MEMORY_SIZE": "10240"})), "-Xmx1024m")
+
+    def test_lambda_2048_is_memory_minus_overhead_floored(self):
+        self.assertEqual(xmx(run({"AWS_LAMBDA_FUNCTION_MEMORY_SIZE": "2048"})), "-Xmx576m")
+        self.assertEqual(xmx(run({"AWS_LAMBDA_FUNCTION_MEMORY_SIZE": "1769"})), "-Xmx512m")
+
+    def test_explicit_override_wins(self):
+        self.assertEqual(xmx(run({"AWS_LAMBDA_FUNCTION_MEMORY_SIZE": "3008", "CLAVESA_JVM_HEAP_MB": "2256"})), "-Xmx2256m")
+
+
 if __name__ == "__main__":
     unittest.main()

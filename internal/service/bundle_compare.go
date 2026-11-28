@@ -151,16 +151,55 @@ func BundleSwitchSteps(ctx context.Context, o BundleOptions, job, dbxTarget stri
 		w("     > grants.json\n")
 		w("   databricks grants update table %s --json @grants.json\n\n", t)
 	}
-	w("5. Point clavesa at the real names. In databricks.yml, target %s, set in the clavesa variable:\n\n", b.Target)
+	w("5. The jobs that come next. Until now job %s on Databricks wrote these tables; after step 6 clavesa writes\n", job)
+	w("   them, at its own time. A job that reads them and starts on a fixed schedule, or after the Databricks job, no\n")
+	w("   longer waits for the writer: when a clavesa run is late or fails, it reads the old data and does not fail.\n")
+	w("   Change how each one starts. From best to weakest:\n\n")
+	w("   a. Recommended: a run_job_task at the end of job %s (depends_on its last tasks), in the bundle. Clavesa\n", job)
+	w("      then starts the next job only after a successful run (ADR-027 section 6, ADR-031). What a Databricks\n")
+	w("      job needs for that is in docs/cookbook/move-a-databricks-job.md, \"The jobs that come next\".\n")
+	for _, line := range runJobTasks(jf) {
+		w("      %s\n", line)
+	}
+	w("   b. A table update trigger on the next job. It starts for each table commit, not for each run: for a run that\n")
+	w("      writes several tables it can start before the run ends, or after a run that failed half-way.\n")
+	w("   c. A fixed schedule later than clavesa's usual end. Use it only with a check in that job that fails when the\n")
+	w("      newest data is missing.\n\n")
+	w("6. Point clavesa at the real names. In databricks.yml, target %s, set in the clavesa variable:\n\n", b.Target)
 	w("     shadow: false\n")
 	w("     replaces_job: <the Databricks job ID of %s>\n\n", job)
 	w("   so a run refuses to write while that job is unpaused or running. Then:\n\n")
 	w("   clavesa bundle deploy -t %s --job %s --yes\n", b.Target, job)
 	w("   clavesa bundle run -t %s --job %s --wait\n\n", b.Target, job)
-	w("6. Check: a SQL warehouse query as one of the readers, each table's Lineage tab (the clavesa task upstream),\n")
-	w("   and the jobs that come next. Keep the <table>_before_clavesa tables about a month, then drop them.\n\n")
+	w("7. Check: a SQL warehouse query as one of the readers, each table's Lineage tab (the clavesa task upstream),\n")
+	w("   and that the jobs that come next started after the run. Keep the <table>_before_clavesa tables about a\n")
+	w("   month, then drop them.\n\n")
 	w("Roll-back: swap the names back (ALTER TABLE ... RENAME in reverse), set shadow: true and remove replaces_job,\n")
 	w("deploy, and unpause the Databricks job. An external table taken over in place goes back with RESTORE TABLE\n")
 	w("(docs/cookbook/replace-a-databricks-step.md, step 5).\n")
 	return sb.String(), nil
+}
+
+// runJobTasks describes the run_job_tasks a job already has, in task
+// order, one line each. A job of the same bundle runs as its clavesa
+// pipeline and needs no Databricks permission; a Databricks job is
+// started with run-now, so only that line names CAN_MANAGE_RUN.
+func runJobTasks(jf *bundle.JobFile) []string {
+	var out []string
+	for _, key := range jf.Order {
+		t := jf.Tasks[key]
+		if t == nil || t.Type != "run_job" || t.Disabled {
+			continue
+		}
+		if t.Job != nil {
+			out = append(out, fmt.Sprintf("Job %s already has %s: it starts job %s of this bundle\n      as its clavesa pipeline (no Databricks permission needed).", jf.Job, key, t.Job.Job))
+			continue
+		}
+		id := "<its job ID>"
+		if rj, ok := t.Task["run_job_task"].(map[string]any); ok && rj["job_id"] != nil {
+			id = fmt.Sprint(rj["job_id"])
+		}
+		out = append(out, fmt.Sprintf("Job %s already has %s: it starts Databricks job %s with run-now, so clavesa's\n      service principal needs CAN_MANAGE_RUN on that job.", jf.Job, key, id))
+	}
+	return out
 }

@@ -336,6 +336,188 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(endpoint, {"table": {"name": "a.b.c"}})
 
 
+class CatalogCommitsReadTest(unittest.TestCase):
+    """A table with catalog commits is read by name through the Unity
+    Catalog connector, never by path (Delta refuses that, and the newest
+    commits can be in the catalog only)."""
+
+    class _Conf:
+        def __init__(self, preset=None):
+            self.vals = dict(preset or {})
+
+        def get(self, k, default=None):
+            return self.vals.get(k, default)
+
+        def set(self, k, v):
+            self.vals[k] = v
+
+    class _Spark:
+        def __init__(self, conf, path_error=""):
+            self.conf = conf
+            self.tables = []
+            self.loads = []
+            self.path_error = path_error
+            outer = self
+
+            class _Reader:
+                def format(self, _f):
+                    return self
+
+                def load(self, path):
+                    outer.loads.append(path)
+                    if outer.path_error:
+                        raise RuntimeError(outer.path_error)
+                    return "df-by-path"
+
+            self.read = _Reader()
+
+        def table(self, ident):
+            self.tables.append(ident)
+            return "df-by-name"
+
+    class _Client(FakeClient):
+        host = "https://dbc-1.cloud.databricks.com"
+        client_id = "sp-app-id"
+
+        def secret(self):
+            return "sp-secret"
+
+    def _table(self, props, ttype="MANAGED"):
+        return {("GET", TABLES + "team.sales.orders"): {
+            "full_name": "team.sales.orders", "catalog_name": "team", "schema_name": "sales", "name": "orders",
+            "table_type": ttype, "data_source_format": "DELTA", "table_id": "tid",
+            "storage_location": "s3://dbx-root/tables/tid", "properties": props}}
+
+    def test_catalog_managed(self):
+        self.assertTrue(uc.catalog_managed({"properties": {"delta.feature.catalogManaged": "supported"}}))
+        self.assertTrue(uc.catalog_managed({"properties": {"delta.feature.catalogOwned-preview": "supported"}}))
+        self.assertFalse(uc.catalog_managed({"properties": {"delta.feature.deletionVectors": "supported"}}))
+        self.assertFalse(uc.catalog_managed({}))
+
+    def test_read_by_name_registers_the_catalog(self):
+        conf = self._Conf()
+        spark = self._Spark(conf)
+        client = self._Client(self._table({"delta.feature.catalogManaged": "supported"}))
+        with redirect_stderr(io.StringIO()):
+            df, info = uc.open_table(spark, client, "team.sales.orders")
+        self.assertEqual(df, "df-by-name")
+        self.assertEqual(spark.tables, ["`team`.`sales`.`orders`"])
+        self.assertEqual(spark.loads, [])
+        self.assertFalse(info["vended"])
+        self.assertEqual(conf.vals["spark.sql.catalog.team"], uc.UC_SPARK_CATALOG)
+        self.assertEqual(conf.vals["spark.sql.catalog.team.uri"], "https://dbc-1.cloud.databricks.com")
+        self.assertEqual(conf.vals["spark.sql.catalog.team.auth.type"], "oauth")
+        self.assertEqual(conf.vals["spark.sql.catalog.team.auth.oauth.uri"], "https://dbc-1.cloud.databricks.com/oidc/v1/token")
+        self.assertEqual(conf.vals["spark.sql.catalog.team.auth.oauth.clientId"], "sp-app-id")
+        # No credential vending call by clavesa: the connector vends.
+        self.assertFalse(any("temporary-table-credentials" in c[1] for c in client.calls))
+
+    def test_name_parts(self):
+        # From the registration when it names them; a plain dotted name
+        # needs no parser (Spark's parser is tested in the Docker test).
+        self.assertEqual(uc.name_parts(None, "x.y.z", {"catalog_name": "a", "schema_name": "b", "name": "c"}), ["a", "b", "c"])
+        self.assertEqual(uc.name_parts(None, "a.b.c", {"catalog_name": "a"}), ["a", "b", "c"])
+
+    def test_catalog_name_in_use_is_refused(self):
+        spark = self._Spark(self._Conf({"spark.sql.catalog.team": "some.other.Catalog"}))
+        client = self._Client(self._table({"delta.feature.catalogManaged": "supported"}))
+        with self.assertRaises(uc.UCError), redirect_stderr(io.StringIO()):
+            uc.open_table(spark, client, "team.sales.orders")
+
+    def test_second_read_reuses_a_matching_catalog(self):
+        conf = self._Conf()
+        spark = self._Spark(conf)
+        client = self._Client(self._table({"delta.feature.catalogManaged": "supported"}))
+        with redirect_stderr(io.StringIO()):
+            uc.open_table(spark, client, "team.sales.orders")
+            uc.open_table(spark, client, "team.sales.orders")
+        self.assertEqual(len(spark.tables), 2)
+
+    def test_warm_session_with_another_connection_is_refused(self):
+        # A warm runner's Spark session keeps the catalog it made first;
+        # setting the conf again would not reach it.
+        for k, other in (("uri", "https://dbc-OLD.cloud.databricks.com"), ("auth.oauth.clientId", "old-sp")):
+            conf = self._Conf()
+            spark = self._Spark(conf)
+            client = self._Client(self._table({"delta.feature.catalogManaged": "supported"}))
+            with redirect_stderr(io.StringIO()):
+                uc.open_table(spark, client, "team.sales.orders")
+            conf.vals["spark.sql.catalog.team." + k] = other
+            with self.assertRaises(uc.UCError) as cm, redirect_stderr(io.StringIO()):
+                uc.open_table(spark, client, "team.sales.orders")
+            self.assertIn(other, str(cm.exception))
+            self.assertEqual(conf.vals["spark.sql.catalog.team." + k], other)  # not overwritten
+
+    PERMS = "/api/2.1/unity-catalog/effective-permissions/table/team.sales.orders"
+
+    def _refused(self, answers=None, fail=None, owner=""):
+        conf = self._Conf()
+        spark = self._Spark(conf)
+        table = self._table({"delta.feature.catalogManaged": "supported"})
+        if owner:
+            next(iter(table.values()))["owner"] = owner
+        client = self._Client({**table, **(answers or {})}, fail=fail)
+        with self.assertRaises(uc.UCError) as cm, redirect_stderr(io.StringIO()):
+            uc.open_table(spark, client, "team.sales.orders")
+        # Refused before the catalog is registered and before any read.
+        self.assertNotIn("spark.sql.catalog.team", conf.vals)
+        self.assertEqual(spark.tables, [])
+        return str(cm.exception)
+
+    def test_writable_table_is_refused(self):
+        # The connector has no read-only mode, so a principal that could
+        # write the table must not read it through the connector.
+        for priv in ("MODIFY", "ALL_PRIVILEGES"):
+            msg = self._refused({("GET", self.PERMS): {"privilege_assignments": [
+                {"privileges": [{"privilege": "SELECT"}, {"privilege": priv}]}]}})
+            self.assertIn(priv, msg)
+            self.assertIn("REVOKE MODIFY ON TABLE `team`.`sales`.`orders` FROM `sp-app-id`;", msg)
+
+    def test_owned_table_is_refused(self):
+        self.assertIn("owns it", self._refused(owner="sp-app-id"))
+
+    def test_unreadable_privileges_refuse_the_read(self):
+        msg = self._refused(fail={("GET", self.PERMS): "HTTP 403: PERMISSION_DENIED"})
+        self.assertIn("cannot read the service principal's privileges", msg)
+
+    def test_privileges_are_asked_for_the_service_principal(self):
+        spark = self._Spark(self._Conf())
+        client = self._Client(self._table({"delta.feature.catalogManaged": "supported"}))
+        with redirect_stderr(io.StringIO()):
+            uc.open_table(spark, client, "team.sales.orders")
+        self.assertIn(("GET", self.PERMS + "?principal=sp-app-id", None), client.calls)
+
+    def test_other_managed_table_stays_on_vended_path_read(self):
+        spark = self._Spark(self._Conf())
+        client = self._Client({**self._table({"delta.feature.deletionVectors": "supported"}),
+                               ("POST", "/api/2.1/unity-catalog/temporary-table-credentials"): {
+                                   "aws_temp_credentials": {"access_key_id": "AK", "secret_access_key": "SK"}}})
+        with mock.patch.object(uc, "set_bucket_credentials") as setc, redirect_stderr(io.StringIO()):
+            df, info = uc.open_table(spark, client, "team.sales.orders")
+        self.assertEqual(df, "df-by-path")
+        self.assertEqual(spark.loads, ["s3a://dbx-root/tables/tid"])
+        self.assertTrue(info["vended"])
+        setc.assert_called_once()
+
+    def test_path_blocked_falls_back_to_by_name(self):
+        # The registration did not list the feature; Delta found it in the log.
+        spark = self._Spark(self._Conf(), path_error="[DELTA_PATH_BASED_ACCESS_TO_CATALOG_MANAGED_TABLE_BLOCKED] ...")
+        client = self._Client({**self._table({}),
+                               ("POST", "/api/2.1/unity-catalog/temporary-table-credentials"): {
+                                   "aws_temp_credentials": {"access_key_id": "AK", "secret_access_key": "SK"}}})
+        with mock.patch.object(uc, "set_bucket_credentials") as setc, redirect_stderr(io.StringIO()):
+            df, info = uc.open_table(spark, client, "team.sales.orders")
+        self.assertEqual(df, "df-by-name")
+        self.assertFalse(info["vended"])
+        self.assertEqual(setc.call_args_list[-1].args[2], None)  # vended credentials taken back
+
+    def test_other_path_errors_are_raised(self):
+        spark = self._Spark(self._Conf(), path_error="DELTA_TABLE_NOT_FOUND")
+        client = self._Client(self._table({}, ttype="EXTERNAL"))
+        with self.assertRaises(RuntimeError), redirect_stderr(io.StringIO()):
+            uc.open_table(spark, client, "team.sales.orders")
+
+
 class LineageTest(unittest.TestCase):
     def test_edges_go_through_the_step(self):
         client = FakeClient({("GET", TABLES + "cat.orders.raw"): {"name": "raw"}})

@@ -50,6 +50,7 @@ const (
 	PreTable           = "table"
 	PreTableFeatures   = "table-delta-features"
 	PreTableGrants     = "table-grants"
+	PreTableReadOnly   = "table-read-only"
 	PreShadowSchema    = "shadow-schema-grants"
 	PreShadowLocation  = "shadow-location"
 	PreInput           = "input"
@@ -59,17 +60,19 @@ const (
 	PreAWS             = "aws"
 )
 
-// Delta table features OSS Delta 4.0 (clavesa's writer) cannot write.
-// A table with one of them cannot be taken over until the feature is
-// dropped; Databricks commits for catalog-managed tables are the case
-// that matters (managed tables created with catalog commits on).
+// Delta table features clavesa does not write. A table with one of them
+// cannot be taken over until the feature is dropped. Catalog commits
+// (catalogManaged) are the case that matters: the runner's Delta 4.4.1
+// reads such a table by name through the Unity Catalog connector, but
+// clavesa writes only external tables (ADR-027 section 2).
 var unwritableFeatures = map[string]string{
 	"catalogManaged":       "catalog-managed commits (Databricks owns the commit protocol)",
 	"catalogOwned-preview": "catalog-owned commits (Databricks owns the commit protocol)",
 	"catalogOwned":         "catalog-owned commits (Databricks owns the commit protocol)",
 }
 
-// Features OSS Delta 4.0 writes; anything else is reported for a check.
+// Features the runner's OSS Delta (4.4.1) writes; anything else is
+// reported for a check.
 var knownFeatures = map[string]bool{
 	"appendOnly": true, "invariants": true, "checkConstraints": true, "changeDataFeed": true,
 	"generatedColumns": true, "columnMapping": true, "identityColumns": true, "deletionVectors": true,
@@ -157,6 +160,44 @@ func Preflight(ctx context.Context, g Getter, t PreflightTarget) []Check {
 		return fmt.Sprintf("GRANT %s ON %s %s TO %s;", strings.Join(missing, ", "), sqlKind, quoteName(name), sp), nil
 	}
 
+	// writable lists what lets principal commit to a table: MODIFY or ALL
+	// PRIVILEGES (direct or inherited), or owning it. The Unity Catalog
+	// connector has no read-only mode, so a table with catalog commits is
+	// read through it only when this is empty (runner/unity_catalog.py
+	// refuse_writable checks the same at run time).
+	writable := func(name string) ([]string, error) {
+		have, err := privs("table", name)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, p := range []string{"MODIFY", "ALL_PRIVILEGES"} {
+			if have[p] {
+				out = append(out, strings.ReplaceAll(p, "_", " "))
+			}
+		}
+		if owner("tables", name) == principal {
+			out = append(out, "OWNER")
+		}
+		return out, nil
+	}
+	readOnlyCheck := func(id, title, name string) (Check, bool) {
+		w, err := writable(name)
+		switch {
+		case err != nil:
+			return Check{ID: id, Title: title, Status: StatusUnknown, Detail: "could not read whether the service principal can write it: " + err.Error()}, true
+		case len(w) > 0:
+			fix := "REVOKE " + strings.Join(w, ", ") + " ON TABLE " + quoteName(name) + " FROM " + sp + "; (keep SELECT; a grant on its schema or catalog is revoked there: grant MODIFY on clavesa's own tables one by one)"
+			if len(w) == 1 && w[0] == "OWNER" {
+				fix = "Give " + quoteName(name) + " another owner (ALTER TABLE ... OWNER TO ...)."
+			}
+			return Check{ID: id, Title: title, Status: StatusFail,
+				Detail: "it has catalog commits and the service principal holds " + strings.Join(w, ", ") + " on it: read through the Unity Catalog connector, which has no read-only mode, clavesa could write it, and clavesa never writes a managed table (ADR-027). The runner refuses the read.",
+				Fix:    fix}, true
+		}
+		return Check{}, false
+	}
+
 	// Metastore: external data access and lineage.
 	var ms struct {
 		MetastoreID           string `json:"metastore_id"`
@@ -222,13 +263,20 @@ func Preflight(ctx context.Context, g Getter, t PreflightTarget) []Check {
 		add(featureCheck(tbl))
 
 		// Grants on the table, its schema and catalog for the switch:
-		// read it (comparison, vending), and after the switch write it.
+		// read it (comparison, vending), and after the switch write it. A
+		// table with catalog commits is managed and is only read (the
+		// shadow table takes its name), so it gets SELECT and must not
+		// be writable.
+		tableWant := []string{"SELECT", "MODIFY"}
+		if catalogManaged(tbl) {
+			tableWant = []string{"SELECT"}
+		}
 		var fixes []string
 		var unknown []string
 		for _, n := range []struct{ kind, sql, name string; want []string }{
 			{"catalog", "CATALOG", tbl.CatalogName, []string{"USE_CATALOG"}},
 			{"schema", "SCHEMA", tbl.CatalogName + "." + tbl.SchemaName, []string{"USE_SCHEMA", "CREATE_TABLE", "EXTERNAL_USE_SCHEMA"}},
-			{"table", "TABLE", t.Table, []string{"SELECT", "MODIFY"}},
+			{"table", "TABLE", t.Table, tableWant},
 		} {
 			fix, err := need(n.kind, n.sql, n.name, n.want...)
 			if err != nil {
@@ -240,6 +288,9 @@ func Preflight(ctx context.Context, g Getter, t PreflightTarget) []Check {
 			}
 		}
 		status, detail2 := StatusPass, "USE CATALOG, USE SCHEMA, CREATE TABLE, EXTERNAL USE SCHEMA (credential vending for the comparison), SELECT and MODIFY"
+		if catalogManaged(tbl) {
+			detail2 = "USE CATALOG, USE SCHEMA, CREATE TABLE, EXTERNAL USE SCHEMA and SELECT (catalog commits: read only)"
+		}
 		if len(unknown) > 0 {
 			status, detail2 = StatusUnknown, "could not read: "+strings.Join(unknown, "; ")+" (run the preflight as an admin or as the service principal)"
 		}
@@ -247,6 +298,13 @@ func Preflight(ctx context.Context, g Getter, t PreflightTarget) []Check {
 			status = StatusFail
 		}
 		add(Check{ID: PreTableGrants, Title: "Rights on " + t.Table + " and its parents", Status: status, Detail: detail2, Fix: strings.Join(fixes, "\n")})
+		if catalogManaged(tbl) {
+			if c, bad := readOnlyCheck(PreTableReadOnly, "Read only: "+t.Table, t.Table); bad {
+				add(c)
+			} else {
+				add(Check{ID: PreTableReadOnly, Title: "Read only: " + t.Table, Status: StatusPass, Detail: "the service principal cannot write it (no MODIFY, no ALL PRIVILEGES, not the owner)"})
+			}
+		}
 	}
 
 	// The shadow table and where it goes.
@@ -315,6 +373,9 @@ func Preflight(ctx context.Context, g Getter, t PreflightTarget) []Check {
 		if it.TableType == "MANAGED" {
 			schemaWant = append(schemaWant, "EXTERNAL_USE_SCHEMA")
 			how = "managed: read with credentials Unity Catalog vends"
+			if catalogManaged(it) {
+				how = "managed, with catalog commits: read by name through the Unity Catalog connector, with credentials it vends"
+			}
 		}
 		var fixes []string
 		var errs []string
@@ -337,6 +398,16 @@ func Preflight(ctx context.Context, g Getter, t PreflightTarget) []Check {
 		}
 		if len(fixes) > 0 {
 			st = StatusFail
+		}
+		if catalogManaged(it) {
+			if c, bad := readOnlyCheck(PreInput, "Input "+in, in); bad {
+				if c.Status == StatusFail {
+					st, how = StatusFail, how+". "+c.Detail
+					fixes = append(fixes, c.Fix)
+				} else if st == StatusPass {
+					st, how = StatusUnknown, how+"; "+c.Detail
+				}
+			}
 		}
 		add(Check{ID: PreInput, Title: "Input " + in, Status: st, Detail: how, Fix: strings.Join(fixes, "\n")})
 	}
@@ -401,6 +472,18 @@ func privilegesOf(ctx context.Context, g Getter, kind, name, principal string) (
 	return set, nil
 }
 
+// catalogManaged reports a table with catalog commits (the catalog owns
+// the commits; catalogOwned-preview is the Delta 4.0 name). The runner
+// reads it by name, never by path (runner/unity_catalog.py open_table).
+func catalogManaged(t ucTable) bool {
+	for _, f := range []string{"catalogManaged", "catalogOwned-preview"} {
+		if v := t.Properties["delta.feature."+f]; v == "supported" || v == "enabled" {
+			return true
+		}
+	}
+	return false
+}
+
 func featureCheck(t ucTable) Check {
 	var feats, bad, unknown []string
 	for k, v := range t.Properties {
@@ -426,10 +509,10 @@ func featureCheck(t ucTable) Check {
 			Detail: detail + ". Managed: clavesa never writes it (the shadow table takes its name at the switch), so its features do not matter."}
 	case len(bad) > 0:
 		return Check{ID: PreTableFeatures, Title: title, Status: StatusFail, Detail: detail,
-			Fix: "Clavesa's Delta 4.0 cannot write: " + strings.Join(bad, ", ") + ". Run in shadow mode and switch by renaming (the runbook's managed-table path)."}
+			Fix: "Clavesa does not write: " + strings.Join(bad, ", ") + ". Run in shadow mode and switch by renaming (the runbook's managed-table path)."}
 	case len(unknown) > 0:
 		return Check{ID: PreTableFeatures, Title: title, Status: StatusUnknown,
-			Detail: detail + ". Not on clavesa's list of features Delta 4.0 writes: " + strings.Join(unknown, ", ") + ". The first shadow run against a copy proves it."}
+			Detail: detail + ". Not on clavesa's list of features its Delta writes: " + strings.Join(unknown, ", ") + ". The first shadow run against a copy proves it."}
 	}
 	return Check{ID: PreTableFeatures, Title: title, Status: StatusPass, Detail: detail}
 }

@@ -85,6 +85,75 @@ func TestPreflightSignInFails(t *testing.T) {
 	}
 }
 
+// An input with catalog commits is read by name through the connector;
+// it needs the same grants as any managed input.
+func TestPreflightCatalogManagedInput(t *testing.T) {
+	g := fakeGetter{
+		"/api/2.0/preview/scim/v2/Me": `{"userName":"sp-1"}`,
+		"/api/2.1/unity-catalog/tables/main.sales.orders": `{"full_name":"main.sales.orders","catalog_name":"main","schema_name":"sales",
+			"table_type":"MANAGED","data_source_format":"DELTA","storage_location":"s3://dbx/managed/orders",
+			"properties":{"delta.feature.catalogManaged":"supported"}}`,
+		"/api/2.1/unity-catalog/effective-permissions/catalog/main":            `{"privilege_assignments":[{"privileges":[{"privilege":"USE_CATALOG"}]}]}`,
+		"/api/2.1/unity-catalog/effective-permissions/schema/main.sales":       `{"privilege_assignments":[{"privileges":[{"privilege":"USE_SCHEMA"},{"privilege":"EXTERNAL_USE_SCHEMA"}]}]}`,
+		"/api/2.1/unity-catalog/effective-permissions/table/main.sales.orders": `{"privilege_assignments":[{"privileges":[{"privilege":"SELECT"}]}]}`,
+	}
+	checks := Preflight(context.Background(), g, PreflightTarget{Host: "https://h", Inputs: []string{"main.sales.orders"}})
+	c := find(t, checks, PreInput)
+	if c.Status != StatusPass || !strings.Contains(c.Detail, "by name through the Unity Catalog connector") {
+		t.Errorf("input: %+v", c)
+	}
+}
+
+// The connector has no read-only mode: a table with catalog commits that
+// the service principal could write (MODIFY, ALL PRIVILEGES, owner) is
+// refused, as an input and as the replaced table; the replaced table is
+// not asked for MODIFY.
+func TestPreflightCatalogManagedWritableIsRefused(t *testing.T) {
+	base := func(tablePrivs, owner string) fakeGetter {
+		return fakeGetter{
+			"/api/2.0/preview/scim/v2/Me": `{"userName":"sp-1"}`,
+			"/api/2.1/unity-catalog/tables/main.sales.orders": `{"full_name":"main.sales.orders","catalog_name":"main","schema_name":"sales",
+				"table_type":"MANAGED","data_source_format":"DELTA","storage_location":"s3://dbx/managed/orders","owner":"` + owner + `",
+				"properties":{"delta.feature.catalogManaged":"supported"}}`,
+			"/api/2.1/unity-catalog/effective-permissions/catalog/main":            `{"privilege_assignments":[{"privileges":[{"privilege":"USE_CATALOG"}]}]}`,
+			"/api/2.1/unity-catalog/effective-permissions/schema/main.sales":       `{"privilege_assignments":[{"privileges":[{"privilege":"USE_SCHEMA"},{"privilege":"CREATE_TABLE"},{"privilege":"EXTERNAL_USE_SCHEMA"}]}]}`,
+			"/api/2.1/unity-catalog/effective-permissions/table/main.sales.orders": `{"privilege_assignments":[{"privileges":[` + tablePrivs + `]}]}`,
+		}
+	}
+	run := func(g fakeGetter) []Check {
+		return Preflight(context.Background(), g, PreflightTarget{Host: "https://h", Principal: "sp-1", Table: "main.sales.orders", Inputs: []string{"main.sales.orders"}})
+	}
+
+	checks := run(base(`{"privilege":"SELECT"},{"privilege":"MODIFY"}`, "team"))
+	if c := find(t, checks, PreInput); c.Status != StatusFail || !strings.Contains(c.Fix, "REVOKE MODIFY ON TABLE `main`.`sales`.`orders` FROM `sp-1`;") {
+		t.Errorf("input with MODIFY: %+v", c)
+	}
+	if c := find(t, checks, PreTableReadOnly); c.Status != StatusFail || !strings.Contains(c.Fix, "REVOKE MODIFY") {
+		t.Errorf("replaced table with MODIFY: %+v", c)
+	}
+
+	checks = run(base(`{"privilege":"ALL_PRIVILEGES"}`, "team"))
+	if c := find(t, checks, PreTableReadOnly); c.Status != StatusFail || !strings.Contains(c.Fix, "REVOKE ALL PRIVILEGES") {
+		t.Errorf("ALL PRIVILEGES: %+v", c)
+	}
+
+	checks = run(base(`{"privilege":"SELECT"}`, "sp-1"))
+	if c := find(t, checks, PreTableReadOnly); c.Status != StatusFail || !strings.Contains(c.Fix, "another owner") {
+		t.Errorf("owner: %+v", c)
+	}
+
+	checks = run(base(`{"privilege":"SELECT"}`, "team"))
+	if c := find(t, checks, PreTableReadOnly); c.Status != StatusPass {
+		t.Errorf("SELECT only: %+v", c)
+	}
+	if c := find(t, checks, PreInput); c.Status != StatusPass {
+		t.Errorf("input SELECT only: %+v", c)
+	}
+	if c := find(t, checks, PreTableGrants); c.Status != StatusPass || strings.Contains(c.Fix, "MODIFY") {
+		t.Errorf("a catalog-managed replaced table must not be asked for MODIFY: %+v", c)
+	}
+}
+
 func TestFeatureCheckRefusesCatalogManagedCommits(t *testing.T) {
 	c := featureCheck(ucTable{FullName: "a.b.c", TableType: "EXTERNAL", Properties: map[string]string{"delta.feature.catalogManaged": "supported"}})
 	if c.Status != StatusFail {

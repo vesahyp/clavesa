@@ -165,3 +165,20 @@ bin/clavesa bundle run --bundle $BUNDLE -t aws-local --job daily_sales --wait
 The deploy puts the bundle's files in S3, sizes the runner from the job's clusters (Fargate here), schedules the job with EventBridge Scheduler in `Europe/Helsinki`, sends the failure emails of `email_notifications` through SNS, and alarms on the `health` rule. Put each secret into Secrets Manager once, as the plan lists it (`clavesa/<workspace>/dbx/sales/api_key`). Deploy the workspace again when the job added runner requirements.
 
 With Databricks next to it (`catalog: unity`, the `aws` target), the job writes `<table>_clavesa` next to each Databricks table while both run (shadow mode), `clavesa bundle compare -t aws --job daily_sales` compares them daily (no DBUs), and `clavesa bundle switch -t aws --job daily_sales` prints the switch, table by table. A task clavesa does not run (the Lakeflow pipeline here) stays on Databricks: clavesa runs the job and starts that task with run-now. Deploy the job to Databricks first (`databricks bundle deploy -t aws`), with its schedule paused. The end-to-end proof of both deploys is [bundle-both-ways](bundle-both-ways.md).
+
+### The jobs that come next
+
+Before the switch, the Databricks job wrote the tables, so a job that reads them could start on a schedule after it, or after it in the same job. After the switch clavesa writes them, at its own time, and such a job no longer waits for the writer: when a clavesa run is late or fails, it reads the old data and does not fail. `clavesa bundle switch` prints this as step 5. Change how each such job starts, before the switch. From best to weakest:
+
+1. **Recommended: a `run_job_task` at the end of the clavesa job** ([ADR-027](../decisions/027-unity-catalog-publish.md) section 6, [ADR-031](../decisions/031-dab-bundles-on-clavesa.md)). Add it to the job in the bundle, with `depends_on` on the job's last tasks. Clavesa starts the next job only after a successful run: a job of the same bundle with a clavesa target runs as its clavesa pipeline, a Databricks job with run-now (the target needs its Databricks host, and clavesa's service principal `CAN_MANAGE_RUN` on that job). `weekly` in this bundle is one: it starts `weekly_report` after `publish`.
+
+   ```yaml
+   - task_key: start_reports
+     depends_on:
+       - task_key: publish
+     run_job_task:
+       job_id: 123456789   # the Databricks job that reads the tables
+   ```
+
+2. **A table update trigger on the next job.** Databricks starts it when a table changes, with no change in clavesa. It starts for each table commit, not for each run: when the run writes several tables it can start before the run ends, or after a run that failed half-way.
+3. **A fixed schedule later than clavesa's usual end.** The weakest: a late or failed run is not seen. Use it only with a check in that job that fails when the newest data is missing.

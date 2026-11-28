@@ -914,9 +914,10 @@ func emitPipelineLambda(b *strings.Builder, p Pipeline) {
 # metaspace, code cache, GC and thread stacks, and the Python driver and
 # workers (Spark's spark.driver.memoryOverhead). The Spark heap (-Xmx) is
 # the Lambda memory minus this, but at most runner_heap_max_mb and at
-# least 512 MB. Raise it when a run fails with Runtime.OutOfMemory.
+# least 512 MB. A Fargate task heap (75% of its memory) is also capped at
+# its memory minus this. Raise it when a run fails with Runtime.OutOfMemory.
 variable "runner_memory_overhead_mb" {
-  description = "Runner Lambda memory outside the Spark heap in MB; the heap is the Lambda memory minus this, capped at runner_heap_max_mb."
+  description = "Runner Lambda memory outside the Spark heap in MB; the heap is the Lambda memory minus this, capped at runner_heap_max_mb. A Fargate task heap is also capped at its memory minus this."
   type        = number
   default     = 1472
 }

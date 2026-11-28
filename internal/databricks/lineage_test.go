@@ -4,9 +4,60 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+// A schema of more than one page (200 tables) is listed in full: the
+// list follows next_page_token and stops on an empty one.
+func TestListTablesFollowsPages(t *testing.T) {
+	var tokens []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /oidc/v1/token", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"access_token": "tok", "expires_in": 3600})
+	})
+	mux.HandleFunc("GET /api/2.1/unity-catalog/tables", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("catalog_name") != "main" || q.Get("schema_name") != "sales" {
+			t.Errorf("query %s", r.URL.RawQuery)
+		}
+		tok := q.Get("page_token")
+		tokens = append(tokens, tok)
+		page := func(start, n int, next string) {
+			var ts []map[string]any
+			for i := start; i < start+n; i++ {
+				ts = append(ts, map[string]any{"name": "t" + strconv.Itoa(i)})
+			}
+			body := map[string]any{"tables": ts}
+			if next != "" {
+				body["next_page_token"] = next
+			}
+			writeJSON(w, body)
+		}
+		switch tok {
+		case "":
+			page(0, 200, "p2")
+		case "p2":
+			page(200, 200, "p3")
+		default:
+			page(400, 5, "")
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	got, err := NewClient(srv.URL, "id", "secret").ListTables(context.Background(), "main", "sales")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 405 || got[0].Name != "t0" || got[404].Name != "t404" {
+		t.Fatalf("got %d tables, first %+v", len(got), got[:1])
+	}
+	if strings.Join(tokens, ",") != ",p2,p3" {
+		t.Fatalf("page tokens asked for: %q", tokens)
+	}
+}
 
 // The list follows next_page_token; a delete of an object that is gone
 // is not an error.

@@ -94,7 +94,7 @@ bin/clavesa pipeline databricks-run uc_orders <run id from step 6>
 
 ## Limits (first version)
 
-- A **managed** input table is read with credentials Unity Catalog vends for it (`clavesa source register <name> --from uc://<catalog>.<schema>.<table>`). They are set for the table's whole bucket, so the same run must not read or write other paths in that bucket.
+- A **managed** input table is read with credentials Unity Catalog vends for it (`clavesa source register <name> --from uc://<catalog>.<schema>.<table>`). They are set for the table's whole bucket, so the same run must not read or write other paths in that bucket. A managed table with catalog commits (the `catalogManaged` feature) is read by name through the Unity Catalog Spark connector, which gets its newest commits from the catalog and vends its own credentials. The connector has no read-only mode, so clavesa reads such a table only when its service principal cannot write it: no `MODIFY` or `ALL PRIVILEGES` on it (also not through its schema or catalog), and not its owner. The preflight checks this.
 - Lineage between two clavesa tables goes through the clavesa step; Databricks has no table-to-table edge for outside writers.
 - The column list of a taken-over table goes stale after a column change (above).
 - Table registration and lineage are Public Preview; `--publish-tables=false` / `--push-lineage=false` turn either off.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/athena"
@@ -68,6 +69,47 @@ func TestRunQueriesWithoutHiddenColumns(t *testing.T) {
 	c2 := NewCloudProvider(&failAthena{}, "bucket", nil, nil)
 	if _, err := c2.Runs(ctx, RunsQuery{PipelineName: "taxi", Database: "sys__pipelines", Limit: 10}); err == nil {
 		t.Error("an access error must not pass as a hidden column")
+	}
+}
+
+// TestMissingColumnsRemembered: the hosted daily refresh of a workspace
+// whose node_runs table predates the heap columns timed out (2026-11-24
+// to 26), because every pipeline paid one failed Athena query per missing
+// column. The provider learns them once per table, probes again after
+// missingColumnTTL, and does not carry them to another table.
+func TestMissingColumnsRemembered(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 26, 5, 0, 0, 0, time.UTC)
+	h := &hidingAthena{hidden: []string{"heap_old_after_gc_mb", "heap_committed_mb", "heap_max_mb"}}
+	c := NewCloudProvider(h, "bucket", nil, nil)
+	c.clock = func() time.Time { return now }
+	nodeRuns := func(pipeline, db string) {
+		t.Helper()
+		if _, err := c.NodeRuns(ctx, NodeRunsQuery{PipelineName: pipeline, Database: db, Limit: 10}); err != nil {
+			t.Fatalf("node runs %s: %v", pipeline, err)
+		}
+	}
+	nodeRuns("bronze", "sys__pipelines")
+	if len(h.queries) != 4 {
+		t.Fatalf("first read: %d queries, want 4 (3 missing columns, then the read)", len(h.queries))
+	}
+	h.queries = nil
+	nodeRuns("gold", "sys__pipelines")
+	if len(h.queries) != 1 {
+		t.Errorf("second pipeline, same table: %d queries, want 1", len(h.queries))
+	}
+	h.queries = nil
+	nodeRuns("gold", "other__pipelines")
+	if len(h.queries) != 4 {
+		t.Errorf("another table: %d queries, want 4 (it is probed itself)", len(h.queries))
+	}
+	// The table gained the columns; after the TTL they are read again.
+	h.hidden = nil
+	now = now.Add(missingColumnTTL + time.Minute)
+	h.queries = nil
+	nodeRuns("gold", "sys__pipelines")
+	if len(h.queries) != 1 || strings.Contains(h.queries[0], "CAST(NULL AS varchar) AS heap_max_mb") {
+		t.Errorf("after the TTL the heap columns must be read again: %q", h.queries)
 	}
 }
 

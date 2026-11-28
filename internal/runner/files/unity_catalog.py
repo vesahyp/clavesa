@@ -109,11 +109,15 @@ class Client:
         self._token: str | None = None
         self._exp = 0.0
 
+    def secret(self) -> str:
+        if self._secret is None:
+            self._secret = _client_secret()
+        return self._secret
+
     def token(self) -> str:
         if self._token and time.time() < self._exp - 60:
             return self._token
-        if self._secret is None:
-            self._secret = _client_secret()
+        self.secret()
         body = urllib.parse.urlencode({"grant_type": "client_credentials", "scope": "all-apis"}).encode()
         req = urllib.request.Request(self.host + "/oidc/v1/token", data=body, method="POST")
         basic = base64.b64encode(f"{self.client_id}:{self._secret}".encode()).decode()
@@ -474,29 +478,175 @@ def set_bucket_credentials(spark, bucket: str, aws: dict[str, str] | None) -> No
     jvm.org.apache.hadoop.fs.FileSystem.closeAll()
 
 
+# Delta table features that mean the catalog owns the commits ("catalog
+# commits" in Databricks). catalogOwned-preview is Delta 4.0.0's name for
+# catalogManaged.
+CATALOG_COMMIT_FEATURES = ("catalogManaged", "catalogOwned-preview")
+
+UC_SPARK_CATALOG = "io.unitycatalog.spark.UCSingleCatalog"
+
+# What Delta says when a catalog-managed table is read by path.
+_PATH_BLOCKED = "DELTA_PATH_BASED_ACCESS_TO_CATALOG_MANAGED_TABLE_BLOCKED"
+
+
+def catalog_managed(table: dict[str, Any]) -> bool:
+    """True when the table has catalog commits: the catalog, not
+    _delta_log/, has the newest commits, so it is read only by name."""
+    props = table.get("properties") or {}
+    return any(props.get("delta.feature." + f) in ("supported", "enabled") for f in CATALOG_COMMIT_FEATURES)
+
+
+def register_catalog(spark, client: Client, catalog: str) -> None:
+    """Make Unity Catalog `catalog` a Spark catalog of the same name,
+    through the Unity Catalog Spark connector (UCSingleCatalog takes the
+    UC catalog name from the name it is registered under). The connector
+    signs in as the service principal (OAuth M2M, renewed by itself),
+    gets the table's commits from the catalog and its storage credentials
+    by vending. Spark loads a catalog on first use, so setting the conf
+    here, in the running session, is enough; only a run that reads such a
+    table registers one.
+
+    Spark creates the catalog once per session and keeps it: a warm
+    runner (a reused Lambda container, a bundle session) keeps the host,
+    client ID and secret of its first registration. A later read with
+    another host or client ID is refused, because setting the conf again
+    would not reach the catalog Spark already made. A rotated secret with
+    the same client ID is not seen here; the old one works until Databricks
+    revokes it, so rotate by adding the new secret first (getting-started
+    step 3)."""
+    key = "spark.sql.catalog." + catalog
+    have = spark.conf.get(key, None)
+    if have == UC_SPARK_CATALOG:
+        for k, want in ((".uri", client.host), (".auth.oauth.clientId", client.client_id)):
+            got = spark.conf.get(key + k, None)
+            if got != want:
+                raise UCError(
+                    f"Unity Catalog catalog {catalog!r} is already open in this Spark session with {k[1:]} {got!r}, "
+                    f"and this read asks for {want!r}. A Spark session keeps a catalog's connection for its whole "
+                    "life; start a new run (a new runner container) after changing the Databricks connection.")
+        return
+    if have or catalog.lower() == "spark_catalog":
+        raise UCError(f"cannot read Unity Catalog catalog {catalog!r}: the Spark catalog name is already in use ({have or catalog})")
+    for k, v in {
+        ".uri": client.host,
+        ".auth.type": "oauth",
+        ".auth.oauth.uri": client.host + "/oidc/v1/token",
+        ".auth.oauth.clientId": client.client_id,
+        ".auth.oauth.clientSecret": client.secret(),
+        ".renewCredential.enabled": "true",
+    }.items():
+        spark.conf.set(key + k, v)
+    spark.conf.set(key, UC_SPARK_CATALOG)
+
+
+def _quoted(parts: list[str]) -> str:
+    return ".".join("`" + p.replace("`", "``") + "`" for p in parts)
+
+
+# Privileges that let a principal commit to a table. ALL PRIVILEGES is
+# spelled with an underscore in effective-permissions answers.
+WRITE_PRIVILEGES = ("MODIFY", "ALL_PRIVILEGES", "ALL PRIVILEGES")
+
+
+def refuse_writable(client: Client, name: str, t: dict[str, Any], parts: list[str] | None = None) -> None:
+    """Refuse to read a table through the Unity Catalog connector when the
+    service principal could write it.
+
+    The connector has no read-only mode: the catalog it registers accepts
+    writes, and it asks Unity Catalog for read-write storage credentials
+    first. Clavesa never writes a managed table (ADR-027 section 2), so
+    the read goes ahead only when Unity Catalog itself would refuse a
+    commit from the principal: no MODIFY, no ALL PRIVILEGES, not the
+    owner. A write through the catalog then fails in Unity Catalog with a
+    permission error. Privileges that cannot be read refuse the read too:
+    the guard must not pass by default."""
+    principal = client.client_id
+    if t.get("owner") == principal:
+        raise UCError(f"{name}: the service principal {principal} owns it, so it could write it through the Unity Catalog "
+                      f"connector; clavesa never writes a managed table (ADR-027). Give the table another owner.")
+    path = ("/api/2.1/unity-catalog/effective-permissions/table/" + urllib.parse.quote(name)
+            + "?principal=" + urllib.parse.quote(principal))
+    try:
+        out = client.call("GET", path)
+    except UCError as exc:
+        raise UCError(f"{name}: cannot read the service principal's privileges on it ({exc}). Clavesa reads a table "
+                      "with catalog commits only when it can see that the principal cannot write it.") from exc
+    have = {p.get("privilege") for pa in (out or {}).get("privilege_assignments") or []
+            for p in pa.get("privileges") or []}
+    bad = sorted(have.intersection(WRITE_PRIVILEGES))
+    if bad:
+        raise UCError(
+            f"{name}: the service principal has {', '.join(bad)} on it, so it could write it through the Unity Catalog "
+            f"connector; clavesa never writes a managed table (ADR-027). Keep SELECT and take the rest away, for "
+            f"example: REVOKE MODIFY ON TABLE {_quoted(parts or name.split('.'))} FROM `{principal}`; (a grant on its schema or "
+            f"catalog is revoked there: grant MODIFY on clavesa's own tables one by one)")
+
+
+def name_parts(spark, name: str, t: dict[str, Any] | None = None) -> list[str]:
+    """The catalog, schema and table of a Unity Catalog table: from its
+    registration when it names them, else parsed from `name` by Spark's
+    own SQL identifier parser, so `a`.`b.c`.`d` or a doubled backtick
+    reads as Spark reads it."""
+    t = t or {}
+    parts = [t.get("catalog_name"), t.get("schema_name"), t.get("name")]
+    if all(parts):
+        return parts
+    if "`" not in name:
+        return name.split(".")
+    jvm = spark.sparkContext._jvm
+    seq = spark._jsparkSession.sessionState().sqlParser().parseMultipartIdentifier(name)
+    return [str(p) for p in jvm.scala.jdk.javaapi.CollectionConverters.asJava(seq)]
+
+
+def _by_name(spark, client: Client, name: str, t: dict[str, Any]):
+    parts = name_parts(spark, name, t)
+    refuse_writable(client, name, t, parts)
+    register_catalog(spark, client, parts[0])
+    _log(f"reading {name} ({t.get('table_type')}, catalog commits) by name through the Unity Catalog connector")
+    return spark.table(_quoted(parts)), {"table": t, "location": s3_uri(t.get("storage_location") or ""),
+                                         "vended": False, "by_name": True}
+
+
 def open_table(spark, client: Client, name: str):
     """A DataFrame over a Unity Catalog Delta table, and how it was opened.
 
-    An EXTERNAL table is read from its folder with the runner's own
-    credentials (its IAM role needs read on the prefix). A MANAGED table
-    is read with vended credentials, set for its bucket; the caller must
-    not read other paths in that bucket with the runner's own credentials
-    while they are set, and calls set_bucket_credentials(spark, bucket,
-    None) when done.
+    A table with catalog commits (catalog_managed) is read by name through
+    the Unity Catalog connector: its newest commits may be in the catalog
+    only, and Delta refuses a path read of it. An EXTERNAL table is read
+    from its folder with the runner's own credentials (its IAM role needs
+    read on the prefix). Another MANAGED table is read with vended
+    credentials, set for its bucket; the caller must not read other paths
+    in that bucket with the runner's own credentials while they are set,
+    and calls set_bucket_credentials(spark, bucket, None) when done
+    (info["vended"]).
     """
+    if "`" in name:
+        # Unity Catalog's REST API takes the plain dotted name.
+        name = ".".join(name_parts(spark, name))
     t = get_table(client, name)
     if t.get("data_source_format") != "DELTA":
         raise UCError(f"{name} is {t.get('data_source_format')}; clavesa reads Delta tables only")
+    if catalog_managed(t):
+        return _by_name(spark, client, name, t)
     location = s3_uri(t.get("storage_location") or "")
     if not location:
         raise UCError(f"{name} has no storage location (a view or a table on Default Storage cannot be read from outside)")
     path = "s3a://" + location.split("://", 1)[1]
     how = "own credentials"
-    if t.get("table_type") == "MANAGED":
+    managed = t.get("table_type") == "MANAGED"
+    if managed:
         set_bucket_credentials(spark, bucket_of(location), vend_read(client, t))
         how = "vended credentials"
     _log(f"reading {name} ({t.get('table_type')}) at {location} with {how}")
-    return spark.read.format("delta").load(path), {"table": t, "location": location, "vended": how != "own credentials"}
+    try:
+        df = spark.read.format("delta").load(path)
+    except Exception as exc:
+        if not (managed and _PATH_BLOCKED in str(exc)):
+            raise
+        # The registration did not list the feature, the Delta log does.
+        set_bucket_credentials(spark, bucket_of(location), None)
+        return _by_name(spark, client, name, t)
+    return df, {"table": t, "location": location, "vended": managed}
 
 
 # ---------------------------------------------------------------------------

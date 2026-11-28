@@ -63,16 +63,28 @@ $JAVA_EXECUTABLE -version >&2 2>&1
 # on a multi-GB Lambda/container — a shuffle-heavy transform then exhausted the
 # heap and GC-thrashed until the heartbeat thread stalled and the executor
 # self-exited (looked like "plenty of free memory" because that was *container*
-# memory, not the capped JVM heap). Size the heap to ~75% of the container,
-# leaving room for JVM metaspace + off-heap shuffle buffers and the
-# Python/pyspark side. Precedence:
+# memory, not the capped JVM heap). Size the heap like the Terraform of the
+# runner Lambda does (max(512, min(1024, memory - 1472))), leaving room for
+# JVM metaspace + off-heap shuffle buffers and the Python/pyspark side. This
+# fallback runs only when no heap is passed: clavesa passes one for local
+# runs (localHeapArgs) and Terraform for Lambda and Fargate. Precedence:
 #   CLAVESA_JVM_HEAP_MB (explicit override)
-#   > 75% of AWS_LAMBDA_FUNCTION_MEMORY_SIZE (Lambda exposes its size in MB)
-#   > 75% of the cgroup memory limit (a memory-capped local container)
+#   > max(512, min(1024, memory - 1472)) of AWS_LAMBDA_FUNCTION_MEMORY_SIZE
+#   > the same formula on the cgroup memory limit (a memory-capped local container)
 #   > 1024 (unconstrained local fallback — unchanged from the old default).
+# Same formula as the Terraform of the runner Lambda (tfgen.go):
+# max(512, min(runner_heap_max_mb, memory - runner_memory_overhead_mb)),
+# with the defaults 1024 and 1472. 75% of 3008 MB (2256m) peaked at 2251 MB
+# and one of three gold runs was OOM-killed; 1024m is the measured size.
+clavesa_heap_for() {
+  h=$(( $1 - 1472 ))
+  [ "$h" -gt 1024 ] && h=1024
+  [ "$h" -lt 512 ] && h=512
+  echo "$h"
+}
 heap_mb="${CLAVESA_JVM_HEAP_MB:-}"
 if [ -z "$heap_mb" ] && [ -n "$AWS_LAMBDA_FUNCTION_MEMORY_SIZE" ]; then
-  heap_mb=$(( AWS_LAMBDA_FUNCTION_MEMORY_SIZE * 3 / 4 ))
+  heap_mb=$(clavesa_heap_for "$AWS_LAMBDA_FUNCTION_MEMORY_SIZE")
 fi
 if [ -z "$heap_mb" ]; then
   # cgroup v2 (memory.max) then v1 (memory.limit_in_bytes); skip "max" /
@@ -84,7 +96,7 @@ if [ -z "$heap_mb" ]; then
       ''|max|*[!0-9]*) continue ;;
     esac
     if [ "$lim" -gt 268435456 ] && [ "$lim" -lt 1099511627776 ]; then
-      heap_mb=$(( lim / 1024 / 1024 * 3 / 4 ))
+      heap_mb=$(clavesa_heap_for $(( lim / 1024 / 1024 )))
       break
     fi
   done

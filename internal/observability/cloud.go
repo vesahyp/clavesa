@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -82,6 +83,35 @@ type CloudProvider struct {
 	// quote a row). Set for the hosted reader of a workspace with an
 	// "access" block; the owner's own reads keep it.
 	hideErrorText bool
+	// missingCols remembers, per "<table>\x00<column>", when Athena last
+	// said an optional column cannot be resolved (see
+	// selectWithoutColumns), so the next query reads it as NULL without
+	// a failed query first. A provider belongs to one workspace view (one
+	// role), so a column Lake Formation hides from one role is never
+	// remembered for another.
+	missingMu   sync.Mutex
+	missingCols map[string]time.Time
+}
+
+// missingColumnTTL is how long a missing column is remembered. A table
+// gains the column on its next run (mergeSchema); after this it is probed
+// again.
+const missingColumnTTL = time.Hour
+
+func (c *CloudProvider) columnMissing(table, col string) bool {
+	c.missingMu.Lock()
+	defer c.missingMu.Unlock()
+	at, ok := c.missingCols[table+"\x00"+col]
+	return ok && c.nowFn().Sub(at) < missingColumnTTL
+}
+
+func (c *CloudProvider) rememberMissingColumn(table, col string) {
+	c.missingMu.Lock()
+	defer c.missingMu.Unlock()
+	if c.missingCols == nil {
+		c.missingCols = map[string]time.Time{}
+	}
+	c.missingCols[table+"\x00"+col] = c.nowFn()
 }
 
 // WithoutErrorText drops error text from the progress-marker records
@@ -184,7 +214,28 @@ func isAthenaMissingColumnErr(err error, column string) bool {
 // Lake Formation hides it from the caller (column tags): Athena then
 // treats it as a column the table does not have. Each optional column
 // must sit in sql as "\n  <name>," or "\n  <name>\nFROM".
-func (c *CloudProvider) selectWithoutColumns(ctx context.Context, sql string, limit int, optional ...string) ([]athenatypes.Row, bool, error) {
+//
+// Each missing column costs one failed query, so the provider remembers
+// it for table (the quoted "db"."table" the sql reads) and leaves it out
+// from the start next time: an older table read once per pipeline would
+// otherwise pay those failed queries for every pipeline, every time.
+func (c *CloudProvider) selectWithoutColumns(ctx context.Context, table, sql string, limit int, optional ...string) ([]athenatypes.Row, bool, error) {
+	nullColumn := func(col string) bool {
+		null := "\n  CAST(NULL AS varchar) AS " + col
+		replaced := false
+		for _, end := range []string{",", "\nFROM"} {
+			if strings.Contains(sql, "\n  "+col+end) {
+				sql = strings.Replace(sql, "\n  "+col+end, null+end, 1)
+				replaced = true
+			}
+		}
+		return replaced
+	}
+	for _, col := range optional {
+		if c.columnMissing(table, col) {
+			nullColumn(col)
+		}
+	}
 	for {
 		rows, truncated, _, err := c.runAthenaSelect(ctx, sql, limit)
 		if err == nil {
@@ -192,15 +243,9 @@ func (c *CloudProvider) selectWithoutColumns(ctx context.Context, sql string, li
 		}
 		replaced := false
 		for _, col := range optional {
-			if !isAthenaMissingColumnErr(err, col) {
-				continue
-			}
-			null := "\n  CAST(NULL AS varchar) AS " + col
-			for _, end := range []string{",", "\nFROM"} {
-				if strings.Contains(sql, "\n  "+col+end) {
-					sql = strings.Replace(sql, "\n  "+col+end, null+end, 1)
-					replaced = true
-				}
+			if isAthenaMissingColumnErr(err, col) && nullColumn(col) {
+				c.rememberMissingColumn(table, col)
+				replaced = true
 			}
 		}
 		if !replaced {
@@ -357,7 +402,7 @@ LIMIT %d`, "timing", dbName, whereClause, q.Limit+1)
 	// workspace with column tags, Lake Formation hides error_msg from the
 	// hosted reader. Read the table without them rather than blank the run
 	// history.
-	rows, truncated, err := c.selectWithoutColumns(ctx, sql, q.Limit, "timing", "error_msg",
+	rows, truncated, err := c.selectWithoutColumns(ctx, fmt.Sprintf("%q.%q", dbName, "node_runs"), sql, q.Limit, "timing", "error_msg",
 		"heap_old_after_gc_mb", "heap_committed_mb", "heap_max_mb")
 	if err != nil {
 		if isAthenaMissingTableErr(err) {
@@ -454,7 +499,7 @@ ORDER BY started_at DESC
 LIMIT %d`, dbName, safePipeline, q.Limit+1)
 
 	// Column tags hide error_msg from the hosted reader.
-	rows, truncated, err := c.selectWithoutColumns(ctx, sql, q.Limit, "error_msg")
+	rows, truncated, err := c.selectWithoutColumns(ctx, fmt.Sprintf("%q.%q", dbName, "runs"), sql, q.Limit, "error_msg")
 	if err != nil {
 		if isAthenaMissingTableErr(err) {
 			return &RunsResult{Rows: []Run{}}, nil

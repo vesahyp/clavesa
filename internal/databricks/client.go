@@ -250,15 +250,30 @@ func (c *Client) DeleteTable(ctx context.Context, fullName string) error {
 	return c.do(ctx, http.MethodDelete, "/api/2.1/unity-catalog/tables/"+url.PathEscape(fullName), nil, nil)
 }
 
-// ListTables lists the tables of one schema. A missing schema is an
-// IsNotFound error.
+// ListTables lists the tables of one schema, following the page tokens
+// (a page holds at most 200 tables). A missing schema is an IsNotFound
+// error.
 func (c *Client) ListTables(ctx context.Context, catalog, schema string) ([]Table, error) {
-	var out struct {
-		Tables []Table `json:"tables"`
+	var all []Table
+	token := ""
+	for {
+		path := "/api/2.1/unity-catalog/tables?catalog_name=" + url.QueryEscape(catalog) + "&schema_name=" + url.QueryEscape(schema) + "&max_results=200"
+		if token != "" {
+			path += "&page_token=" + url.QueryEscape(token)
+		}
+		var out struct {
+			Tables        []Table `json:"tables"`
+			NextPageToken string  `json:"next_page_token"`
+		}
+		if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+			return all, err
+		}
+		all = append(all, out.Tables...)
+		if out.NextPageToken == "" || out.NextPageToken == token {
+			return all, nil
+		}
+		token = out.NextPageToken
 	}
-	path := "/api/2.1/unity-catalog/tables?catalog_name=" + url.QueryEscape(catalog) + "&schema_name=" + url.QueryEscape(schema) + "&max_results=200"
-	err := c.do(ctx, http.MethodGet, path, nil, &out)
-	return out.Tables, err
 }
 
 // EffectivePrivileges returns the privileges principal holds on one

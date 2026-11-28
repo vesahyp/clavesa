@@ -99,6 +99,8 @@ Keep the ARN it prints:
 SECRET_ARN=$(aws secretsmanager describe-secret --secret-id clavesa/$WS_NAME/databricks-sp --query ARN --output text)
 ```
 
+**To rotate the secret**, generate the new one on the service principal before you delete the old one (a service principal can have more than one secret), and put it in the same Secrets Manager secret with `aws secretsmanager put-secret-value --secret-id clavesa/$WS_NAME/databricks-sp --secret-string "$DBX_SECRET"`. New runs read it. A warm runner keeps the old one: a reused Lambda container that has read a table with catalog commits signed the Unity Catalog connector in with the old secret, and its Spark session keeps it until the container stops. So delete the old secret in Databricks only when the old containers are gone. Any change to the runner Lambda's configuration starts new ones, for example `aws lambda update-function-configuration --function-name <the pipeline's runner function> --description "secret rotated $(date +%F)"`. A runner that reads with another host or client ID than its session started with refuses the read and says to start a new run.
+
 ## 4. The preflight: what the admins must grant
 
 The preflight checks every right and setting clavesa needs, in Databricks and in AWS, and prints the exact `GRANT` statements and steps for whatever is missing. It only reads, and it needs no clavesa workspace, so run it first and hand its output to the admins.
@@ -278,7 +280,7 @@ FAIL
 
 - **PASS** (exit status 0): every day is in both tables, every number is equal, and the columns match.
 - **FAIL** (exit status 1): anything else. Sums are exact (`decimal(38,6)`), so a difference is real. A `missing in existing` or `missing in shadow` for today usually means one side has not run yet.
-- **No DBUs**: Spark in the local runner container reads both Delta tables directly, a managed table with credentials Unity Catalog vends for it. Docker must be running.
+- **No DBUs**: Spark in the local runner container reads both Delta tables directly, a managed table with credentials Unity Catalog vends for it. A managed table with catalog commits (the `catalogManaged` feature) is read by name through the Unity Catalog Spark connector, which gets its newest commits from the catalog and vends its own credentials. The connector has no read-only mode, so clavesa reads such a table only when its service principal cannot write it: no `MODIFY` or `ALL PRIVILEGES` on it (also not through its schema or catalog), and not its owner. The preflight checks this. Docker must be running.
 
 Run it every day after both steps have run. From cron on a machine that has Docker, your AWS login and the workspace (fill in the values; cron does not see your shell's variables):
 

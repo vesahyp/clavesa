@@ -117,7 +117,7 @@ With `catalog: unity` the workspace must be connected to Databricks (`clavesa wo
 
 - In shadow mode (`shadow: true`, the default for `catalog: unity`), every table the job writes is written as `<table>_clavesa` in the same schema, also when a later task of the job reads it. The Databricks job keeps its own tables. Nothing changes for their readers.
 - A shadow table is an **external** Delta table at a location in the workspace bucket. Clavesa registers it in Unity Catalog after the task that first writes it, and writes it in place after that. Clavesa can write external Delta tables only. A managed table is refused; the switch (section 6) is the way to replace one.
-- Tables the job reads but does not write are read from Unity Catalog. A managed table is read with credentials that Unity Catalog vends.
+- Tables the job reads but does not write are read from Unity Catalog. A managed table is read with credentials that Unity Catalog vends. A managed table with catalog commits (the `catalogManaged` feature) is read by name through the Unity Catalog Spark connector, which gets its newest commits from the catalog and vends its own credentials. The connector has no read-only mode, so clavesa reads such a table only when its service principal cannot write it: no `MODIFY` or `ALL PRIVILEGES` on it (also not through its schema or catalog), and not its owner. The preflight checks this.
 - One writer per table: a table carries the owner that wrote it (`clavesa.pipeline`), and a second owner is refused. For a job from a bundle, the owner is the job, written `<bundle>_<job>`. So the clavesa targets of one job (a shadow target and a mixed target) write the same shadow tables, and tables written by v2.25.0 keep their owner (since v2.25.2).
 
 ## 6. Compare and switch
@@ -132,7 +132,7 @@ compares each table with its shadow table: rows and the sums of the `sums` colum
 clavesa bundle switch --bundle . -t aws --job default_sql_sql_job --databricks-target dbx
 ```
 
-prints, in order, the steps that move the job's tables to clavesa: the history copy, pausing the Databricks job, the name swap, the grants, and the bundle change (`shadow: false`, `replaces_job: <job id>`). Clavesa runs none of them. After the switch, a run refuses to write while the Databricks job is unpaused or running. The roll-back is in [replace-a-databricks-step](../cookbook/replace-a-databricks-step.md).
+prints, in order, the steps that move the job's tables to clavesa: the history copy, pausing the Databricks job, the name swap, the grants, how the jobs that come next start, and the bundle change (`shadow: false`, `replaces_job: <job id>`). Clavesa runs none of them. For the jobs that come next, see [move-a-databricks-job](../cookbook/move-a-databricks-job.md#the-jobs-that-come-next). After the switch, a run refuses to write while the Databricks job is unpaused or running. The roll-back is in [replace-a-databricks-step](../cookbook/replace-a-databricks-step.md).
 
 ## 7. Mixed jobs
 

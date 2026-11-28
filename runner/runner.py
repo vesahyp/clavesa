@@ -5891,6 +5891,89 @@ def _transpile_sql(sql: str) -> dict:
         return {"ok": False, "error": str(exc), "line": None, "col": None}
 
 
+class _IdleWatchdog:
+    """Stops the warm query server once nothing has used it for a while.
+
+    The container is started with `docker run --rm` by a CLI process; when
+    that process dies without its teardown (a kill, a hang, a crash), nothing
+    else stops the server, and it holds ~650 MB until the next clavesa
+    command reaps it. The server therefore ends itself: `touch()` marks
+    activity, `begin()`/`end()` bracket a request in flight (a slow query is
+    never cut off), and a daemon thread calls `on_idle` once the server has
+    been idle for `idle_seconds`. 0 turns it off. /healthz is not activity:
+    the Go side polls it, and a poll must not keep a dead owner's server up.
+    """
+
+    def __init__(self, idle_seconds: float, on_idle, *, clock=time.monotonic) -> None:
+        self.idle_seconds = idle_seconds
+        self._on_idle = on_idle
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._inflight = 0
+        self._last = clock()
+
+    def touch(self) -> None:
+        with self._lock:
+            self._last = self._clock()
+
+    def begin(self) -> None:
+        with self._lock:
+            self._inflight += 1
+
+    def end(self, *, refresh: bool = True) -> None:
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+            if refresh:
+                self._last = self._clock()
+
+    def _idle_locked(self) -> bool:
+        return self._inflight == 0 and self._clock() - self._last >= self.idle_seconds
+
+    def is_idle(self) -> bool:
+        if self.idle_seconds <= 0:
+            return False
+        with self._lock:
+            return self._idle_locked()
+
+    def check(self) -> bool:
+        """One poll. Calls on_idle and returns True when the server is idle.
+
+        on_idle runs under the lock, so no request can begin() between the
+        idle decision and the exit and then be cut off mid-request.
+        """
+        if self.idle_seconds <= 0:
+            return False
+        with self._lock:
+            if not self._idle_locked():
+                return False
+            self._on_idle()
+            return True
+
+    def start(self) -> None:
+        if self.idle_seconds <= 0:
+            return
+        interval = max(1.0, min(30.0, self.idle_seconds / 4))
+
+        def _loop() -> None:
+            while True:
+                time.sleep(interval)
+                if self.check():
+                    return
+
+        threading.Thread(target=_loop, name="query-idle-watchdog", daemon=True).start()
+
+
+def _query_idle_seconds() -> float:
+    """CLAVESA_QUERY_SERVER_IDLE_SECONDS: default 1800 (30 min), 0 = never."""
+    raw = os.environ.get("CLAVESA_QUERY_SERVER_IDLE_SECONDS", "").strip()
+    if not raw:
+        return 1800.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 1800.0
+
+
 def run_query_server() -> None:
     """CLAVESA_QUERY_SERVER=1 mode — warm Spark Connect server + HTTP query proxy.
 
@@ -5919,6 +6002,12 @@ def run_query_server() -> None:
 
     port = int(os.environ.get("CLAVESA_QUERY_SERVER_PORT", "8765"))
 
+    def _exit_idle() -> None:
+        print("query server idle, exiting", flush=True)
+        os._exit(0)  # PID 1 of a --rm container: this removes the container
+
+    watchdog = _IdleWatchdog(_query_idle_seconds(), _exit_idle)
+
     # Start the embedded Connect plugin (long-lived). The plugin's gRPC
     # server lives in JVM threads — it stays up as long as this Python
     # process holds the SparkSession.
@@ -5929,6 +6018,15 @@ def run_query_server() -> None:
     _connect_select1()
 
     class Handler(BaseHTTPRequestHandler):
+        def handle_one_request(self) -> None:
+            # Every request but the /healthz poll counts as use; one in
+            # flight keeps the server up until it ends.
+            watchdog.begin()
+            try:
+                super().handle_one_request()
+            finally:
+                watchdog.end(refresh=getattr(self, "path", "") != "/healthz")
+
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/healthz":
                 # Round-trip a trivial query through Connect — catches both
@@ -6022,6 +6120,7 @@ def run_query_server() -> None:
     # The /query path remains effectively single-threaded by virtue of the
     # Spark Connect catalog session being one logical client; concurrent
     # /query calls just serialize at the Connect layer.
+    watchdog.start()
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 

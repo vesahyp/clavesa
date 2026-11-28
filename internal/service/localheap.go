@@ -15,7 +15,7 @@ import (
 // default.
 //
 // Why this exists (GH #58): the runner's spark-class sizes the Spark JVM heap
-// to ~75% of the container's memory limit, but clavesa launches local
+// from the container's memory limit (memory minus 1472 MB, 512 to 1024 MB), but clavesa launches local
 // containers *uncapped* (no --memory, no Lambda env), so spark-class finds no
 // limit and lands on its 1 GB fallback — every local run is throttled to 1 GB
 // even on a 16 GB host. Local compute is clavesa's big-backfill /
@@ -67,7 +67,8 @@ func autoLocalHeapMB(reserveMB int) int {
 
 // heapFromVMTotalMB is the pure heap-sizing policy: 75% of what's left after
 // the reserve (the remaining 25% covers this container's own
-// metaspace/off-heap/python, mirroring spark-class's in-container ratio).
+// metaspace/off-heap/python; this is the local policy, not spark-class's
+// fallback formula).
 // Returns 0 when the total is unknown or the result wouldn't beat the runner's
 // own 1 GB fallback by a worthwhile margin.
 func heapFromVMTotalMB(totalMB, reserveMB int) int {

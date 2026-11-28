@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Minimal JAR set for Spark 4.0 + Delta Lake + Glue Data Catalog + S3.
+# Minimal JAR set for Spark 4.0 + Delta Lake + Unity Catalog connector + Glue Data Catalog + S3.
 # Adapted from aws-samples/spark-on-aws-lambda but trimmed to what clavesa
 # actually needs: source-data S3 reads (plain Parquet) and Delta table writes
 # via Glue catalog (ADR-018; v2.0.0 cutover from Iceberg).
@@ -15,9 +15,35 @@ mkdir -p "${JARS_DIR}"
 # delta-storage-s3-dynamodb because clavesa is single-writer per table by
 # design (one Step Functions execution at a time); the SingleDriverLogStore
 # is what spark_conf.py configures.
-DELTA_VERSION=4.0.0
-wget -q "https://repo1.maven.org/maven2/io/delta/delta-spark_2.13/${DELTA_VERSION}/delta-spark_2.13-${DELTA_VERSION}.jar" -P "${JARS_DIR}/"
-wget -q "https://repo1.maven.org/maven2/io/delta/delta-storage/${DELTA_VERSION}/delta-storage-${DELTA_VERSION}.jar" -P "${JARS_DIR}/"
+#
+# 4.4.1 is the Spark 4.0 build (artifact delta-spark_4.0_2.13, compiled
+# against Spark 4.0.1; the runner has 4.0.2). It is the first pin that reads
+# Databricks tables with catalog commits (the catalogManaged feature, needs
+# Delta 4.3.0 or later). Its pom also asks for the three delta-kernel jars
+# and, through delta-storage, the Unity Catalog client 0.6.0 below.
+DELTA_VERSION=4.4.1
+MVN=https://repo1.maven.org/maven2
+wget -q "${MVN}/io/delta/delta-spark_4.0_2.13/${DELTA_VERSION}/delta-spark_4.0_2.13-${DELTA_VERSION}.jar" -P "${JARS_DIR}/"
+for a in delta-storage delta-kernel-api delta-kernel-defaults delta-kernel-unitycatalog; do
+    wget -q "${MVN}/io/delta/${a}/${DELTA_VERSION}/${a}-${DELTA_VERSION}.jar" -P "${JARS_DIR}/"
+done
+
+# Unity Catalog Spark connector (the Spark 4.0 build), for reading
+# Databricks tables with catalog commits by name: the commits not yet in
+# _delta_log/ are known only to the catalog, so such a table is never read
+# by path (unity_catalog.py open_table). 0.6.0 is the client delta-storage
+# 4.4.1 names. Its other deps are already in pyspark/jars and stay at
+# Spark 4.0.2's versions, below some its pom names: hadoop-client-runtime
+# 3.4.1 (pom: 3.4.2), Jackson 2.18.2 (pom: 2.15.0 to 2.19.2), log4j 2.24.3
+# (2.25.3), slf4j 2.0.16, antlr4-runtime 4.13.1. The two below are the ones
+# pyspark does not ship; jackson-datatype-jdk8 is at Spark's Jackson.
+UC_VERSION=0.6.0
+wget -q "${MVN}/io/unitycatalog/unitycatalog-spark_4.0_2.13/${UC_VERSION}/unitycatalog-spark_4.0_2.13-${UC_VERSION}.jar" -P "${JARS_DIR}/"
+for a in unitycatalog-client unitycatalog-hadoop; do
+    wget -q "${MVN}/io/unitycatalog/${a}/${UC_VERSION}/${a}-${UC_VERSION}.jar" -P "${JARS_DIR}/"
+done
+wget -q "${MVN}/org/openapitools/jackson-databind-nullable/0.2.6/jackson-databind-nullable-0.2.6.jar" -P "${JARS_DIR}/"
+wget -q "${MVN}/com/fasterxml/jackson/datatype/jackson-datatype-jdk8/2.18.2/jackson-datatype-jdk8-2.18.2.jar" -P "${JARS_DIR}/"
 
 # AWS Glue Data Catalog client for Apache Hive Metastore — registers Delta
 # tables in Glue when the runner runs in cloud mode (sub-slice 15). Spark 4
@@ -137,4 +163,4 @@ echo "Added ${copied} Spark Connect JAR(s) from Ivy resolution; ${skipped} alrea
 rm -rf /tmp/clavesa-ivy
 
 echo "Installed JARs:"
-ls -1 "${JARS_DIR}/" | grep -E "delta|hadoop-aws|aws-java-sdk-bundle|connect|grpc|protobuf|glue-datacatalog|hive-common|hive-exec|derby|kafka|kinesis" | sort
+ls -1 "${JARS_DIR}/" | grep -E "delta|unitycatalog|jackson-d|hadoop-aws|aws-java-sdk-bundle|connect|grpc|protobuf|glue-datacatalog|hive-common|hive-exec|derby|kafka|kinesis" | sort

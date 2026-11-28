@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 ENV SPARK_HOME=/var/lang/lib/python3.12/site-packages/pyspark
 
-# Delta Lake + hadoop-aws JARs for Delta writes via Glue Hive metastore
+# Delta Lake, the Unity Catalog connector and hadoop-aws JARs for Delta writes via Glue Hive metastore
 # (ADR-018) and source-data S3 reads.
 COPY download_jars.sh /tmp/
 RUN chmod +x /tmp/download_jars.sh && /tmp/download_jars.sh && rm /tmp/download_jars.sh

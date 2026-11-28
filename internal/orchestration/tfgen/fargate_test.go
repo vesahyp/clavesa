@@ -31,6 +31,8 @@ func TestEmit_Fargate(t *testing.T) {
 		`Sid = "EcsRunTask"`,
 		`Sid = "EcsPassRoles"`,
 		`variable "fargate_memory_gb"`,
+		// 75% of the task memory, but never past memory minus the overhead.
+		`tostring(max(512, min(floor(var.fargate_memory_gb * 1024 * 0.75), var.fargate_memory_gb * 1024 - var.runner_memory_overhead_mb)))`,
 		// The runner Lambda stays: operations and cloud-local use it.
 		`resource "aws_lambda_function" "pipeline_runner"`,
 	} {

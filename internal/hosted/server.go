@@ -353,10 +353,23 @@ func splitWorkspacePath(path string) (name, rest string, ok bool) {
 // CloudWatch metric filter in hosted/infra counts it for the alarm.
 const RefreshFailedMarker = "REFRESH_FAILED"
 
-// Refresh computes and stores the summaries an event asks for. A failed
-// workspace is logged with RefreshFailedMarker and makes the call fail,
-// after the other workspaces are done.
+// refreshMargin is how long before the invocation's deadline each
+// workspace's refresh is stopped, so its failure is logged with
+// RefreshFailedMarker before Lambda kills the invocation.
+const refreshMargin = 5 * time.Second
+
+// Refresh computes and stores the summaries an event asks for, each
+// workspace at the same time: the daily refresh then takes as long as the
+// slowest workspace, not the sum of them (it hit the 120 s Lambda timeout
+// on 2026-11-24 to 26). A failed workspace is logged with
+// RefreshFailedMarker and makes the call fail, after the other workspaces
+// are done.
 func (s *Server) Refresh(ctx context.Context, t RefreshTarget) error {
+	if d, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, d.Add(-refreshMargin))
+		defer cancel()
+	}
 	var names []string
 	if t.All {
 		for _, e := range s.registry {
@@ -367,11 +380,21 @@ func (s *Server) Refresh(ctx context.Context, t RefreshTarget) error {
 	} else {
 		names = []string{t.Workspace}
 	}
-	var errs []error
-	for _, n := range names {
-		if err := s.refreshOne(ctx, n, t); err != nil {
-			s.Logf("%s workspace=%s: %v", RefreshFailedMarker, n, err)
-			errs = append(errs, fmt.Errorf("%s: %w", n, err))
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, n := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.refreshOne(ctx, n, t); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", n, err)
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			s.Logf("%s workspace=%s: %v", RefreshFailedMarker, names[i], errors.Unwrap(err))
 		}
 	}
 	return errors.Join(errs...)
@@ -416,16 +439,25 @@ func (s *Server) refreshOne(ctx context.Context, name string, t RefreshTarget) e
 	ctx = observability.WithFreshReads(ctx)
 	var sum *service.WorkspaceSummary
 	for attempt := 1; ; attempt++ {
+		began := time.Now()
 		sum, err = ws.Summarize(ctx)
 		if err != nil {
 			return err
 		}
 		// A finished run reaches the runs table through the runs_writer,
 		// which runs on the same event: wait until it is there.
-		if !t.Terminal() || t.ExecutionARN == "" || summaryHasRun(sum, t.ExecutionARN) || attempt >= s.RetryAttempts {
-			if t.Terminal() && t.ExecutionARN != "" && !summaryHasRun(sum, t.ExecutionARN) {
-				s.Logf("refresh %s: run %s not in the summary after %d attempts; storing what there is", name, t.ExecutionARN, attempt)
-			}
+		if !t.Terminal() || t.ExecutionARN == "" || summaryHasRun(sum, t.ExecutionARN) {
+			break
+		}
+		if attempt >= s.RetryAttempts {
+			s.Logf("refresh %s: run %s not in the summary after %d attempts; storing what there is", name, t.ExecutionARN, attempt)
+			break
+		}
+		// Another attempt that cannot end before the deadline would
+		// lose this summary too: store it (2026-11-25, two web-traffic
+		// attempts took 91 s of the 120 s).
+		if d, ok := ctx.Deadline(); ok && time.Until(d) < s.RetryWait+time.Since(began) {
+			s.Logf("refresh %s: run %s not in the summary after %d attempts, no time for another; storing what there is", name, t.ExecutionARN, attempt)
 			break
 		}
 		select {
