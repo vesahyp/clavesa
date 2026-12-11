@@ -40,10 +40,11 @@ as a local workspace in the hosted UI's registry first.
 
   clavesa workspace hosted enable --url https://ui.clavesa.dev
   clavesa workspace hosted show
+  clavesa workspace hosted upload
   clavesa workspace hosted disable`,
 		RunE: requireSubcommand(),
 	}
-	cmd.AddCommand(newWorkspaceHostedEnableCmd(), newWorkspaceHostedDisableCmd(), newWorkspaceHostedShowCmd())
+	cmd.AddCommand(newWorkspaceHostedEnableCmd(), newWorkspaceHostedDisableCmd(), newWorkspaceHostedShowCmd(), newWorkspaceHostedUploadCmd())
 	return cmd
 }
 
@@ -133,6 +134,28 @@ bucket.`,
 			}
 			fmt.Println("Removed the hosted block. Next: clavesa deploy, to delete the reader role.")
 			return nil
+		},
+	}
+}
+
+// newWorkspaceHostedUploadCmd uploads the tree copy without a deploy, for
+// a change the tree copy carries and the stack does not: a dashboard spec
+// or its translation (ADR-034), a segments block (ADR-037).
+func newWorkspaceHostedUploadCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "upload",
+		Short: "Upload the tree copy to the hosted UI without a deploy",
+		Long: `Upload the read-only tree copy (the same files every deploy uploads)
+without a deploy. Use it after a change to dashboards only: the hosted UI
+runs only SQL that the tree copy holds (ADR-034). A cloud workspace only;
+a local workspace publishes with its summary.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := resolveWorkspace(cmd)
+			if err != nil {
+				return err
+			}
+			return uploadHostedTree(cmd, root, os.Stdout)
 		},
 	}
 }

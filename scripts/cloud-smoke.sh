@@ -545,10 +545,42 @@ cmd_run() {
   # version hasn't bumped, which made the gate blind to unreleased emitter
   # changes (the GH #43 ephemeral-storage block shipped "green" without ever
   # being applied).
+  # The workspace deploy now deletes the runner images nothing uses (GH
+  # #114). The keep-10 lifecycle policy that setup used to write could
+  # expire an image a pipeline still runs on, so it goes: removing the
+  # file makes this deploy destroy the policy.
+  if [[ -f "$SMOKE_WS/ecr_lifecycle.tf" ]]; then
+    rm -f "${SMOKE_WS:?}/ecr_lifecycle.tf"
+    echo "removed $SMOKE_WS/ecr_lifecycle.tf (the deploy prunes runner images now)"
+  fi
+
   banner "clavesa deploy (workspace + runner image + all pipelines)"
   "$BIN" deploy --yes --workspace "$SMOKE_WS" \
     || die "clavesa deploy failed"
   pass "workspace + pipelines deployed"
+
+  # The prune ran before the pipeline deploys, so the repository holds the
+  # images the Lambdas used before this deploy, the newest 3, and nothing
+  # else; and every Lambda's image still exists.
+  banner "runner images: in use ones kept, the rest pruned"
+  local runner_repo="clavesa-$WS_NAME/transform-runner" repo_digests fn fn_digest in_use=""
+  repo_digests="$(aws ecr describe-images --repository-name "$runner_repo" --query 'imageDetails[].imageDigest' --output text | tr '\t' '\n')"
+  for fn in "clavesa-$WS_NAME-$SMOKE_PIPELINE-runner" "clavesa-$WS_NAME-$SMOKE_PIPELINE-runs-writer"; do
+    fn_digest="$(aws lambda get-function --function-name "$fn" --query 'Code.ResolvedImageUri' --output text)"
+    fn_digest="${fn_digest##*@}"
+    grep -qx "$fn_digest" <<<"$repo_digests" \
+      || die "$fn runs on $fn_digest, which is not in $runner_repo"
+    in_use="$in_use $fn_digest"
+  done
+  [[ -f "$SMOKE_WS/ecr_lifecycle.tf" ]] && die "ecr_lifecycle.tf is back in $SMOKE_WS"
+  aws ecr get-lifecycle-policy --repository-name "$runner_repo" >/dev/null 2>&1 \
+    && die "$runner_repo still has a lifecycle policy"
+  local n_images n_in_use
+  n_images="$(grep -c . <<<"$repo_digests")"
+  n_in_use="$(tr ' ' '\n' <<<"$in_use" | grep . | sort -u | wc -l | tr -d ' ')"
+  (( n_images <= 3 + n_in_use + 1 )) \
+    || die "$runner_repo holds $n_images images, want at most the newest 3 plus the ones in use before the deploy"
+  pass "$runner_repo: $n_images image(s), every Lambda's image present, no lifecycle policy"
   # Only the stacks `clavesa deploy` deploys: the workspace and the
   # pipelines. An opt-in `_` stack (_maintenance) has a backend.tf from
   # init but no state until its own `pipeline deploy` (the old smoke
@@ -567,9 +599,9 @@ cmd_run() {
   banner "runner Lambda config (ephemeral storage)"
   local eph
   eph="$(aws lambda get-function-configuration \
-    --function-name "clavesa-$SMOKE_PIPELINE-runner" \
+    --function-name "clavesa-$WS_NAME-$SMOKE_PIPELINE-runner" \
     --query 'EphemeralStorage.Size' --output text)" \
-    || die "get-function-configuration failed for clavesa-$SMOKE_PIPELINE-runner"
+    || die "get-function-configuration failed for clavesa-$WS_NAME-$SMOKE_PIPELINE-runner"
   [[ "$eph" == "10240" ]] \
     || die "runner Lambda ephemeral storage is ${eph}MB, expected 10240MB (GH #43)"
   pass "runner Lambda ephemeral storage = ${eph}MB"
@@ -1222,33 +1254,6 @@ EOF
 # ---------------------------------------------------------------------------
 # setup — one-time workspace creation (recreate-after-destroy friendly)
 # ---------------------------------------------------------------------------
-# write_ecr_lifecycle <ws_dir>: the smoke workspace's runner repository
-# keeps its last 10 images. Every deploy pushes one (about 1.8 GB), and
-# with no policy smoke2 held 31 (55 GB, up to 5.5 USD a month) by
-# 2026-11-23. Only the smoke workspace gets this file.
-write_ecr_lifecycle() {
-  cat >"$1/ecr_lifecycle.tf" <<'TFEOF'
-# Written by scripts/cloud-smoke.sh setup: the runner repository keeps its
-# last 10 images, so the smoke workspace's ECR does not grow with every
-# deploy.
-resource "aws_ecr_lifecycle_policy" "runner" {
-  repository = aws_ecr_repository.runner.name
-  policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Keep the last 10 images"
-      selection = {
-        tagStatus   = "any"
-        countType   = "imageCountMoreThan"
-        countNumber = 10
-      }
-      action = { type = "expire" }
-    }]
-  })
-}
-TFEOF
-}
-
 cmd_setup() {
   require_tools
   if [[ -e "$SMOKE_WS" ]]; then
@@ -1263,7 +1268,6 @@ cmd_setup() {
   banner "workspace init $ws_name at $SMOKE_WS"
   mkdir -p "$(dirname "$SMOKE_WS")"
   "$BIN" workspace init "$ws_name" --workspace "$SMOKE_WS"
-  write_ecr_lifecycle "$SMOKE_WS"
 
   banner "workspace use --env cloud --profile $SMOKE_PROFILE"
   "$BIN" workspace use --env cloud --profile "$SMOKE_PROFILE" --workspace "$SMOKE_WS"

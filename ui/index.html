@@ -2,8 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover: in standalone mode the page draws under the
+         status bar and the home indicator; the bars pad themselves with
+         env(safe-area-inset-*). Zoom stays allowed. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <!-- One dark theme (ui/src/index.css --background), so one colour for
+         both colour schemes. -->
+    <meta name="theme-color" content="#0b131b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="clavesa" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Clavesλ</title>
   </head>
   <body>

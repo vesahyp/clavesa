@@ -13,6 +13,7 @@ import {
   Boxes,
   Database,
   FileInput,
+  Filter,
   KeyRound,
   LayoutDashboard,
   ChartColumn,
@@ -78,6 +79,7 @@ const NAV: NavItem[] = [
   },
   { to: "/bundles", label: "Bundles", icon: Package2, match: (p) => p.startsWith("/bundles") },
   { to: "/dashboards", label: "Dashboards", icon: LayoutDashboard, match: (p) => p.startsWith("/dashboards") },
+  { to: "/segments", label: "Segments", icon: Filter, match: (p) => p.startsWith("/segments") },
   { to: "/notebooks", label: "Notebooks", icon: BookOpen, match: (p) => p.startsWith("/notebooks") },
   { to: "/query", label: "Query", icon: Terminal, match: (p) => p.startsWith("/query") },
   { to: "/sources", label: "Sources", icon: FileInput, match: (p) => p.startsWith("/sources") },
@@ -87,17 +89,17 @@ const NAV: NavItem[] = [
 ];
 
 // The local UI shows every entry. The hosted UI shows only the workspace's
-// four sections (docs/ideas/hosted-navigation.md, Vesa 2026-11-21): the
+// five sections (docs/ideas/hosted-navigation.md, Vesa 2026-11-21): the
 // other pages are on the Mac or not hosted; their routes still answer a
 // bookmark. The multi-workspace UI (`clavesa ui --workspaces`) keeps the
-// rest under the four sections.
-const FOUR = new Set(SECTIONS.map((s) => s.to));
+// rest under the five sections.
+const SECTION_PATHS = new Set(SECTIONS.map((s) => s.to));
 const navItems: NavItem[] =
   runtimeConfig.mode === "local"
     ? NAV
     : [
         ...SECTIONS.map((s) => ({ to: s.to, label: s.label, icon: s.icon, match: s.match })),
-        ...(runtimeConfig.mode === "hosted" ? [] : NAV.filter((n) => !FOUR.has(n.to) && n.to !== "/overview")),
+        ...(runtimeConfig.mode === "hosted" ? [] : NAV.filter((n) => !SECTION_PATHS.has(n.to) && n.to !== "/overview")),
       ];
 
 /** The open section's own items, under it: its pipelines or dashboards. */
@@ -157,13 +159,13 @@ export function AppSidebar() {
     >
       {/* Brand; the workspace switcher in the hosted and multi UI. */}
       {runtimeConfig.mode !== "local" ? (
-        <div className={cn("flex h-14 shrink-0 items-center border-b border-border", collapsed ? "px-2" : "px-2.5")}>
+        <div className={cn("flex h-(--app-header-h) shrink-0 items-center border-b border-border pt-[env(safe-area-inset-top)]", collapsed ? "px-2" : "px-2.5")}>
           <SwitcherButton collapsed={collapsed} />
         </div>
       ) : (
       <div
         className={cn(
-          "flex h-14 shrink-0 items-center border-b border-border",
+          "flex h-(--app-header-h) shrink-0 items-center border-b border-border pt-[env(safe-area-inset-top)]",
           collapsed ? "justify-center px-0" : "px-4",
         )}
       >

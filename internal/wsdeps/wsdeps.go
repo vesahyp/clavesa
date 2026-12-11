@@ -13,7 +13,9 @@ package wsdeps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"github.com/vesahyp/clavesa/internal/api"
 	"os"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 
 	"github.com/vesahyp/clavesa/internal/observability"
@@ -193,6 +196,32 @@ func New(ctx context.Context, root string, opts Options) *Deps {
 		})
 	if clients.Err == nil {
 		svc.WithAWSRegion(clients.Config.Region)
+	}
+	// The column mappings an admin saved on the hosted UI (ADR-038 point
+	// 1), read with the Mac's own AWS identity when it builds the event
+	// extracts. Only a local workspace with a hosted data bucket.
+	if clients.S3 != nil {
+		if m, _ := wspkg.Load(root); m != nil && m.Hosted != nil && m.Hosted.DataBucket != "" && m.Hosted.IsLocal() {
+			bucket, region, name := m.Hosted.DataBucket, m.Hosted.Region, m.Name
+			svc.WithHostedMappings(func(ctx context.Context) ([]byte, error) {
+				out, err := clients.S3.GetObject(ctx, &s3.GetObjectInput{
+					Bucket: aws.String(bucket), Key: aws.String(service.HostedSegmentObject(name, service.MappingsKey)),
+				}, func(o *s3.Options) {
+					if region != "" {
+						o.Region = region
+					}
+				})
+				if err != nil {
+					var nsk *s3types.NoSuchKey
+					if errors.As(err, &nsk) {
+						return nil, nil
+					}
+					return nil, err
+				}
+				defer out.Body.Close()
+				return io.ReadAll(io.LimitReader(out.Body, service.MaxSavedBytes))
+			})
+		}
 	}
 	return &Deps{
 		Svc:       svc,

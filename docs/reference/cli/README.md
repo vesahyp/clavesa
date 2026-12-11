@@ -89,6 +89,12 @@ Visual ETL for Terraform pipelines
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa runner requirements list`](clavesa_runner_requirements_list.md) | List the extra runner requirements |
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa runner requirements remove`](clavesa_runner_requirements_remove.md) | Remove a runner requirement |
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa runner requirements show`](clavesa_runner_requirements_show.md) | Show the raw requirements file (exactly what gets installed) |
+| [`clavesa segments`](clavesa_segments.md) | Size segments of a dashboard's sessions, and keep saved segments |
+| &nbsp;&nbsp;[`clavesa segments delete`](clavesa_segments_delete.md) | Delete a saved segment |
+| &nbsp;&nbsp;[`clavesa segments list`](clavesa_segments_list.md) | List the saved segments of a dashboard |
+| &nbsp;&nbsp;[`clavesa segments query`](clavesa_segments_query.md) | Count the sessions and visitors of segments |
+| &nbsp;&nbsp;[`clavesa segments save`](clavesa_segments_save.md) | Save a segment by name (replaces one of the same name) |
+| &nbsp;&nbsp;[`clavesa segments sources`](clavesa_segments_sources.md) | List the dashboards that have a segment source |
 | [`clavesa source`](clavesa_source.md) | Manage workspace input sources (registry) |
 | &nbsp;&nbsp;[`clavesa source attach`](clavesa_source_attach.md) | Attach a registered source to a transform input |
 | &nbsp;&nbsp;[`clavesa source delete`](clavesa_source_delete.md) | Delete a registered source |
@@ -122,6 +128,7 @@ Visual ETL for Terraform pipelines
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa workspace hosted disable`](clavesa_workspace_hosted_disable.md) | Remove the hosted block from clavesa.json |
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa workspace hosted enable`](clavesa_workspace_hosted_enable.md) | Write the hosted block into clavesa.json |
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa workspace hosted show`](clavesa_workspace_hosted_show.md) | Show the hosted block |
+| &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa workspace hosted upload`](clavesa_workspace_hosted_upload.md) | Upload the tree copy to the hosted UI without a deploy |
 | &nbsp;&nbsp;[`clavesa workspace init`](clavesa_workspace_init.md) | Initialize a new workspace |
 | &nbsp;&nbsp;[`clavesa workspace migrate-state`](clavesa_workspace_migrate-state.md) | Move the workspace's Terraform state onto the configured remote backend |
 | &nbsp;&nbsp;[`clavesa workspace plan`](clavesa_workspace_plan.md) | Run terraform plan on the workspace |

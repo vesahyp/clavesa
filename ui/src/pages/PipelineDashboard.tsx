@@ -1322,7 +1322,7 @@ function PipelineDashboardBody() {
         </Tabs>
       )}
 
-      {/* Drawers — fixed at AppShell level (top-14) so they get the full
+      {/* Drawers — fixed at AppShell level (top: --app-header-h) so they get the full
           app height regardless of the tab content size. Source / external
           synthetic nodes get a read-only inspector; transforms (and
           destinations) get the full ConfigPanel. */}

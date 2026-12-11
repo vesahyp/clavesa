@@ -142,7 +142,7 @@ func scaffoldMaintenancePipeline(root string, m *Manifest, moduleVersion string)
 # it touches only the system tables, never another pipeline's outputs.
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    `+modules.AWSProviderRequirement+`
   }
 }
 

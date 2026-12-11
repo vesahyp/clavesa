@@ -76,7 +76,13 @@ type Dashboard struct {
 	Datasets  []DashboardDataset `json:"datasets"`
 	Widgets   []DashboardWidget  `json:"widgets"`
 	Controls  []DashboardControl `json:"controls,omitempty"`
+	Segments  *DashboardSegments `json:"segments,omitempty"`
 	UpdatedAt string             `json:"updated_at,omitempty"`
+}
+
+// DashboardSegments names the dashboard's segment source dataset (ADR-037).
+type DashboardSegments struct {
+	Dataset string `json:"dataset"`
 }
 
 // DashboardSummary is one entry in GET /api/dashboards.
@@ -178,6 +184,12 @@ func (h *DashboardsHandler) deployedDataset(ctx context.Context, dir, sql string
 			continue
 		}
 		for _, ds := range d.Datasets {
+			// ADR-037: the segment source returns one row per session; a
+			// viewer sees its counts through /segments/query, never its
+			// rows, so read-only does not run it here.
+			if d.Segments != nil && d.Segments.Dataset == ds.Name {
+				continue
+			}
 			if ds.Dir == dir && strings.TrimSpace(ds.SQL) == want {
 				return true, nil
 			}

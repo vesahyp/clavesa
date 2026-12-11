@@ -53,6 +53,11 @@ func main() {
 	store := hosted.S3SummaryStore{Client: s3.NewFromConfig(cfg), Bucket: wk.DataBucket}
 	opener := hosted.NewWorkspaces(cfg, root)
 	opener.Store = store
+	opener.Segments = func(ws string) service.SegmentStore {
+		return hosted.S3SegmentStore{Client: store.Client, Bucket: wk.DataBucket, Workspace: ws}
+	}
+	opener.Data = store.Client
+	opener.DataBucket = wk.DataBucket
 	srv := hosted.NewServer(reg, wk, store, opener)
 	// Per-workspace viewers (ADR-035): the Lambda always checks groups.
 	srv.RequireViewer = true

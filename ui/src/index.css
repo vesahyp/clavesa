@@ -14,6 +14,11 @@
 :root {
   --radius: 0.5rem;
 
+  /* The top bar's height: 3.5rem plus the status bar / notch when the app
+     runs from the home screen (viewport-fit=cover in index.html). Drawers
+     that start below the bar use it too. */
+  --app-header-h: calc(3.5rem + env(safe-area-inset-top, 0px));
+
   --background: oklch(0.183 0.021 252);  /* slate-900-ish */
   --foreground: oklch(0.961 0.005 248);  /* slate-50 */
 
@@ -89,6 +94,9 @@
   * {
     border-color: var(--border);
   }
+  /* html too: the overscroll area and the space under the translucent
+     status bar show the html background. */
+  html,
   body {
     background: var(--background);
     color: var(--foreground);

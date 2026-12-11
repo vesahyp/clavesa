@@ -1,0 +1,805 @@
+package segments
+
+// Segments over events (ADR-038, slice 1). A source is the event rows of
+// a Ready table (fact_events, events_typed): one row per tracker beacon,
+// with the visitor and session ids already keyed (HMAC) by the Mac. A
+// segment is a flat list of conditions, all or any, each of them one of
+// five kinds: came_from, pages, event, attr, sequence. Every condition is
+// evaluated over a visitor's events in the range (scope "visitors"), or
+// over one session's (scope "sessions"). Nothing here becomes SQL.
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Limits on an event request.
+const (
+	MaxEventSegments   = 2
+	MaxEventConditions = 12
+	MaxEventCount      = 1000
+	MaxEventDays       = 400
+	topEventValues     = 20
+	// topEventNames: every event name of a site, up to 500 (ecarbrowser.fi
+	// has 384 in 90 days), so a rare one that matters (an alert email
+	// click) can be picked; the page lists the top 20, then A to Z.
+	topEventNames = 500
+)
+
+// Event is one tracker beacon of a source.
+type Event struct {
+	V       string            // visitor (keyed)
+	S       string            // session (keyed)
+	T       int64             // unix seconds, UTC
+	E       string            // event name
+	P       string            // page path, no query string
+	Host    string            // referrer host, "" when none
+	Country string            // two letters, or ""
+	Device  string            // mobile, desktop, tablet, or ""
+	Props   map[string]string // allow-listed properties only
+}
+
+// PageEvents are the event names that count as a page read.
+var PageEvents = []string{"pageview", "session_start"}
+
+// EventCondition is one condition of a segment.
+//
+//	came_from  values: source labels ("Google", "Direct", or a host)
+//	pages      n: at least n page reads; pattern: "" (any page), "/x" or "/x/*"
+//	event      name, n: at least n times; props: "where" filters
+//	           (PropFilter, all must pass); prop + values: the single
+//	           "is one of" filter of segments saved before props
+//	attr       field: "device" or "country"; values
+//	sequence   steps: 2 or 3 steps in this order; window: "", 1h, 1d, 7d,
+//	           30d from the first step to the last; scope: "" (the
+//	           visitor's events) or "session" (all steps in one session)
+type EventCondition struct {
+	Kind    string       `json:"kind"`
+	Not     bool         `json:"not,omitempty"`
+	Values  []string     `json:"values,omitempty"`
+	N       int          `json:"n,omitempty"`
+	Pattern string       `json:"pattern,omitempty"`
+	Name    string       `json:"name,omitempty"`
+	Prop    string       `json:"prop,omitempty"`
+	Props   []PropFilter `json:"props,omitempty"`
+	// Split: a property key whose values split this condition's row (C).
+	Split  string    `json:"split,omitempty"`
+	Field  string    `json:"field,omitempty"`
+	Steps  []SeqStep `json:"steps,omitempty"`
+	Window string    `json:"window,omitempty"`
+	Scope  string    `json:"scope,omitempty"`
+}
+
+// EventSegment is one segment: all or any of its conditions.
+//
+// Within scopes the conditions in time: "" tests them over all of the
+// visitor's events in the range; "session" needs one session in which
+// they hold together; "1d", "7d" or "30d" tests them over the events up
+// to that long after the visitor's first event in the range. The size,
+// the chart and the breakdown still count the visitor's whole activity.
+type EventSegment struct {
+	Name       string           `json:"name,omitempty"`
+	Match      string           `json:"match,omitempty"`
+	Within     string           `json:"within,omitempty"`
+	Conditions []EventCondition `json:"conditions"`
+}
+
+// WithinValues are the scopes a segment can take (EventSegment.Within).
+var WithinValues = []string{"session", "1d", "7d", "30d"}
+
+// withinSeconds is the length of a time window, 0 for none.
+func withinSeconds(w string) int64 {
+	switch w {
+	case "1d":
+		return 86400
+	case "7d":
+		return 7 * 86400
+	case "30d":
+		return 30 * 86400
+	}
+	return 0
+}
+
+// EventRequest is the body of a v2 query.
+type EventRequest struct {
+	// Days, when no start is given, is the number of days ending at the
+	// end (default: the newest day of the data); 0 is DefaultDays.
+	Days     int            `json:"days,omitempty"`
+	Start    string         `json:"start,omitempty"`
+	End      string         `json:"end,omitempty"`
+	Scope    string         `json:"scope,omitempty"`
+	Segments []EventSegment `json:"segments"`
+	// Next asks for the conditions that could be added to the first
+	// segment, each with the size it would leave (EventSize.Next).
+	Next bool `json:"next,omitempty"`
+	// Values asks for the values of one event's properties, each with the
+	// size the first segment would have with it (EventSize.Values).
+	Values *ValuesFor `json:"values,omitempty"`
+}
+
+// EventSize is the size of all units, or of one segment.
+type EventSize struct {
+	Visitors int    `json:"visitors"`
+	Sessions int    `json:"sessions"`
+	Daily    []Day  `json:"daily"`
+	Error    string `json:"error,omitempty"`
+	// Top is what the units of a segment did (segments only).
+	Top *EventTop `json:"top,omitempty"`
+	// Steps is the size after each condition (a sequence gives one row
+	// per step), and each one alone (segments only).
+	Steps []EventStep `json:"steps,omitempty"`
+	// Next are the conditions that could be added, with the size each
+	// leaves, largest first (the first segment, when the request asks).
+	Next []EventCandidate `json:"next,omitempty"`
+	// Values: the drill into one event's property values (first
+	// segment, when the request asks).
+	Values *EventValues `json:"values,omitempty"`
+}
+
+// EventTop is a segment's breakdown: visitors per landing page (the
+// first page of a session, grouped as PagePattern), per source and per
+// event, the top topBreakdown of each.
+type EventTop struct {
+	Landing []EventChoice `json:"landing"`
+	Sources []EventChoice `json:"sources"`
+	Events  []EventChoice `json:"events"`
+}
+
+// topBreakdown is how many values of each breakdown a segment carries.
+const topBreakdown = 20
+
+// EventChoice is one value a condition can take, with its visitors.
+type EventChoice struct {
+	Value    string `json:"value"`
+	Visitors int    `json:"visitors"`
+}
+
+// EventName is an event with its visitors and its properties' values.
+type EventName struct {
+	EventChoice
+	Props map[string][]EventChoice `json:"props,omitempty"`
+}
+
+// EventChoices are the values the page offers, from the range.
+type EventChoices struct {
+	Sources   []EventChoice `json:"sources"`
+	Pages     []EventChoice `json:"pages"`
+	Events    []EventName   `json:"events"`
+	Countries []EventChoice `json:"countries"`
+	Devices   []EventChoice `json:"devices"`
+}
+
+// EventResult answers an EventRequest.
+type EventResult struct {
+	Range    Range        `json:"range"`
+	Scope    string       `json:"scope"`
+	Total    EventSize    `json:"total"`
+	Segments []EventSize  `json:"segments"`
+	Choices  EventChoices `json:"choices"`
+}
+
+// EventDataset is a source's events, sorted by time, ready to evaluate.
+type EventDataset struct {
+	events []Event
+	min    string
+	max    string
+	pvSess map[string]bool // sessions with a pageview event
+	domain string
+	loc    *time.Location
+}
+
+// NewEventDataset sorts the events and notes the range of the data.
+// domain is the site itself: a referrer of the same site is no source.
+// loc is the zone days are counted in (the workspace's time zone, as
+// on its dashboards); nil is UTC.
+func NewEventDataset(evs []Event, domain string, loc *time.Location) *EventDataset {
+	if loc == nil {
+		loc = time.UTC
+	}
+	sort.SliceStable(evs, func(i, j int) bool { return evs[i].T < evs[j].T })
+	ds := &EventDataset{events: evs, domain: strings.TrimPrefix(strings.ToLower(domain), "www."), loc: loc, pvSess: map[string]bool{}}
+	if len(evs) > 0 {
+		ds.min, ds.max = ds.dayOf(evs[0].T), ds.dayOf(evs[len(evs)-1].T)
+	}
+	for _, e := range evs {
+		if e.E == "pageview" {
+			ds.pvSess[e.S] = true
+		}
+	}
+	return ds
+}
+
+// isPage reports whether e is a page read: a pageview, or a session_start
+// in a session with no pageview (a tracker that sends one per page load,
+// or the time before a site moved to pageview events).
+func (ds *EventDataset) isPage(e *Event) bool {
+	return e.E == "pageview" || (e.E == "session_start" && !ds.pvSess[e.S])
+}
+
+// Len is the number of events.
+func (ds *EventDataset) Len() int { return len(ds.events) }
+
+func (ds *EventDataset) dayOf(t int64) string {
+	return time.Unix(t, 0).In(ds.loc).Format("2006-01-02")
+}
+
+// ValidateEventRequest checks a request before it is evaluated.
+func ValidateEventRequest(req EventRequest) error {
+	if req.Days < 0 || req.Days > MaxEventDays {
+		return fmt.Errorf("days must be 0 to %d", MaxEventDays)
+	}
+	if req.Scope != "" && req.Scope != "visitors" && req.Scope != "sessions" {
+		return fmt.Errorf("scope %q: use visitors or sessions", req.Scope)
+	}
+	if req.Values != nil && len(req.Values.Name) > MaxValueLen {
+		return fmt.Errorf("a value is longer than %d characters", MaxValueLen)
+	}
+	if len(req.Segments) > MaxEventSegments {
+		return fmt.Errorf("at most %d segments", MaxEventSegments)
+	}
+	if regexFilters(req) > MaxRegexFilters {
+		return fmt.Errorf("at most %d \"matches regex\" filter in one request", MaxRegexFilters)
+	}
+	values, conds := 0, 0
+	for i, s := range req.Segments {
+		if !validMatch(s.Match) {
+			return fmt.Errorf("segment %d: match %q: use all or any", i+1, s.Match)
+		}
+		if s.Within != "" && !contains(WithinValues, s.Within) {
+			return fmt.Errorf("segment %d: within %q: use session, 1d, 7d or 30d", i+1, s.Within)
+		}
+		if conds += len(s.Conditions); conds > MaxEventConditions {
+			return fmt.Errorf("at most %d conditions in all segments together", MaxEventConditions)
+		}
+		if err := validateSplit(s); err != nil {
+			return fmt.Errorf("segment %d: %w", i+1, err)
+		}
+		for j, c := range s.Conditions {
+			if err := c.validate(); err != nil {
+				return fmt.Errorf("segment %d, condition %d: %w", i+1, j+1, err)
+			}
+			values += len(c.Values)
+			for _, f := range c.Props {
+				values += len(f.Values)
+			}
+			for _, st := range c.Steps {
+				values += len(st.Values)
+				for _, f := range st.Props {
+					values += len(f.Values)
+				}
+			}
+		}
+	}
+	if values > MaxRequestValues {
+		return fmt.Errorf("the segments hold %d values; at most %d per request", values, MaxRequestValues)
+	}
+	return nil
+}
+
+func (c EventCondition) validate() error {
+	if len(c.Values) > MaxValues {
+		return fmt.Errorf("at most %d values", MaxValues)
+	}
+	for _, v := range append(append([]string{}, c.Values...), c.Pattern, c.Name, c.Prop) {
+		if len(v) > MaxValueLen {
+			return fmt.Errorf("a value is longer than %d characters", MaxValueLen)
+		}
+	}
+	if c.N < 0 || c.N > MaxEventCount {
+		return fmt.Errorf("n must be 0 to %d", MaxEventCount)
+	}
+	switch c.Kind {
+	case "came_from":
+		if len(c.Values) == 0 {
+			return fmt.Errorf("came_from needs a value")
+		}
+	case "pages":
+		if c.Pattern != "" && !strings.HasPrefix(c.Pattern, "/") {
+			return fmt.Errorf("pattern %q must start with /", c.Pattern)
+		}
+	case "event":
+		if c.Name == "" {
+			return fmt.Errorf("event needs a name")
+		}
+		if err := validateProps(c.Prop, c.Values, c.Props); err != nil {
+			return err
+		}
+	case "sequence":
+		return c.validateSequence()
+	case "attr":
+		if c.Field != "device" && c.Field != "country" {
+			return fmt.Errorf("attr field %q: use device or country", c.Field)
+		}
+		if len(c.Values) == 0 {
+			return fmt.Errorf("attr needs a value")
+		}
+	default:
+		return fmt.Errorf("unknown kind %q", c.Kind)
+	}
+	return nil
+}
+
+// SourceLabel names where a session came from, by its referrer host.
+func SourceLabel(host string) string {
+	h := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(host)), "www.")
+	if h == "" {
+		return "Direct"
+	}
+	known := []struct{ label, part string }{
+		{"Google", "google."}, {"Bing", "bing."}, {"DuckDuckGo", "duckduckgo."},
+		{"Yahoo", "yahoo."}, {"Ecosia", "ecosia."}, {"Facebook", "facebook."},
+		{"Instagram", "instagram."}, {"LinkedIn", "linkedin."}, {"Reddit", "reddit."},
+		{"ChatGPT", "chatgpt."}, {"Perplexity", "perplexity."}, {"GitHub", "github."},
+	}
+	for _, k := range known {
+		if strings.HasPrefix(h, k.part) || strings.Contains(h, "."+k.part) {
+			return k.label
+		}
+	}
+	return h
+}
+
+// unit is one visitor (or session) with its events in the range.
+type unit struct {
+	key      string
+	visitor  string
+	sessions map[string]bool
+	days     map[string]bool
+	evs      []int
+	source   string // the source of its first session in the range
+}
+
+// Evaluate answers req.
+func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventResult, error) {
+	if err := ValidateEventRequest(req); err != nil {
+		return nil, err
+	}
+	req = compileRequest(req)
+	start, end, err := ds.rangeOf(req.Start, req.End, req.Days)
+	if err != nil {
+		return nil, err
+	}
+	scope := req.Scope
+	if scope == "" {
+		scope = "visitors"
+	}
+	days := dayList(start, end)
+
+	// The session's source: the first referrer host in it that is not the
+	// site itself. Over all events of the session, so a session that
+	// starts before the range keeps its source.
+	sessSource := map[string]string{}
+	for _, e := range ds.events {
+		if _, ok := sessSource[e.S]; ok {
+			continue
+		}
+		h := strings.TrimPrefix(strings.ToLower(e.Host), "www.")
+		if h != "" && h != ds.domain && !strings.HasSuffix(h, "."+ds.domain) {
+			sessSource[e.S] = SourceLabel(h)
+		}
+	}
+
+	units := map[string]*unit{}
+	var order []*unit
+	// firstDay: the day each visitor is first seen in the range. A visitor
+	// is new on that day and returning on any later one.
+	firstDay := map[string]string{}
+	for i, e := range ds.events {
+		d := ds.dayOf(e.T)
+		if d < start || d > end {
+			continue
+		}
+		if _, ok := firstDay[e.V]; !ok {
+			firstDay[e.V] = d
+		}
+		key := e.V
+		if scope == "sessions" {
+			key = e.S
+		}
+		u := units[key]
+		if u == nil {
+			u = &unit{key: key, visitor: e.V, sessions: map[string]bool{}, days: map[string]bool{}}
+			units[key] = u
+			order = append(order, u)
+		}
+		u.evs = append(u.evs, i)
+		u.days[d] = true
+		if len(u.sessions) == 0 {
+			// Events are in time order: this is the unit's first session.
+			src, ok := sessSource[e.S]
+			if !ok {
+				src = "Direct"
+			}
+			u.source = src
+		}
+		u.sessions[e.S] = true
+	}
+
+	res := &EventResult{
+		Range: Range{Start: start, End: end, Min: ds.min, Max: ds.max},
+		Scope: scope,
+		Total: ds.size(order, days, firstDay),
+	}
+	for _, seg := range req.Segments {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var in []*unit
+		for _, u := range order {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if ds.matchesWithin(u, seg, sessSource) {
+				in = append(in, u)
+			}
+		}
+		sz := ds.size(in, days, firstDay)
+		sz.Top = ds.top(in, sessSource)
+		// Each phase checks ctx at every unit and stops early; its partial
+		// answer is dropped here.
+		sz.Steps = ds.steps(ctx, order, seg, sessSource)
+		if req.Next && len(res.Segments) == 0 {
+			sz.Next = ds.next(ctx, order, in, seg, sessSource)
+		}
+		if req.Values != nil && req.Values.Name != "" && len(res.Segments) == 0 {
+			sz.Values = ds.values(ctx, order, in, seg, sessSource, req.Values.Name)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		res.Segments = append(res.Segments, sz)
+	}
+	res.Choices = ds.choices(order)
+	return res, nil
+}
+
+func (ds *EventDataset) rangeOf(start, end string, days int) (string, string, error) {
+	if start != "" && !validDay(start) {
+		return "", "", fmt.Errorf("start %q is not a yyyy-mm-dd day", start)
+	}
+	if end != "" && !validDay(end) {
+		return "", "", fmt.Errorf("end %q is not a yyyy-mm-dd day", end)
+	}
+	if end == "" {
+		end = ds.max
+		if end == "" {
+			end = time.Now().UTC().Format("2006-01-02")
+		}
+	}
+	if start == "" {
+		e, _ := time.Parse("2006-01-02", end)
+		if days <= 0 {
+			days = DefaultDays
+		}
+		start = e.AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+	}
+	if start > end {
+		return "", "", fmt.Errorf("start %s is after end %s", start, end)
+	}
+	if len(dayList(start, end)) > MaxEventDays {
+		return "", "", fmt.Errorf("the range is longer than %d days", MaxEventDays)
+	}
+	return start, end, nil
+}
+
+func (ds *EventDataset) size(us []*unit, days []string, firstDay map[string]string) EventSize {
+	vis := map[string]bool{}
+	sess := 0
+	perDay := map[string]int{}
+	newDay := map[string]int{}
+	for _, u := range us {
+		vis[u.visitor] = true
+		sess += len(u.sessions)
+		for d := range u.days {
+			perDay[d]++
+			if firstDay[u.visitor] == d {
+				newDay[d]++
+			}
+		}
+	}
+	out := EventSize{Visitors: len(vis), Sessions: sess, Daily: make([]Day, 0, len(days))}
+	for _, d := range days {
+		// Daily counts units active that day: visitors, or sessions.
+		out.Daily = append(out.Daily, Day{Day: d, Visitors: perDay[d], New: newDay[d]})
+	}
+	return out
+}
+
+// top is the breakdown of a segment's units, by visitor.
+func (ds *EventDataset) top(us []*unit, sessSource map[string]string) *EventTop {
+	landing, sources, events := map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}
+	add := func(t map[string]map[string]bool, v, vis string) {
+		if v == "" {
+			return
+		}
+		if t[v] == nil {
+			t[v] = map[string]bool{}
+		}
+		t[v][vis] = true
+	}
+	for _, u := range us {
+		seen := map[string]bool{}
+		for _, i := range u.evs {
+			e := &ds.events[i]
+			if !seen[e.S] {
+				seen[e.S] = true
+				src, ok := sessSource[e.S]
+				if !ok {
+					src = "Direct"
+				}
+				add(sources, src, u.visitor)
+			}
+			if ds.isPage(e) {
+				if !seen["page "+e.S] && e.P != "" {
+					seen["page "+e.S] = true
+					add(landing, PagePattern(e.P), u.visitor)
+				}
+				continue
+			}
+			if e.E != "session_start" && e.E != "pageview" {
+				add(events, e.E, u.visitor)
+			}
+		}
+	}
+	list := func(t map[string]map[string]bool) []EventChoice {
+		out := make([]EventChoice, 0, len(t))
+		for v, s := range t {
+			out = append(out, EventChoice{Value: v, Visitors: len(s)})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Visitors != out[j].Visitors {
+				return out[i].Visitors > out[j].Visitors
+			}
+			return out[i].Value < out[j].Value
+		})
+		if len(out) > topBreakdown {
+			out = out[:topBreakdown]
+		}
+		return out
+	}
+	return &EventTop{Landing: list(landing), Sources: list(sources), Events: list(events)}
+}
+
+// matchesWithin tests seg on the part of u that its Within names: any
+// one session of u, or the events up to the window after u's first one.
+func (ds *EventDataset) matchesWithin(u *unit, seg EventSegment, sessSource map[string]string) bool {
+	if len(seg.Conditions) == 0 {
+		return true
+	}
+	switch {
+	case seg.Within == "session":
+		var order []string
+		bySess := map[string][]int{}
+		for _, i := range u.evs {
+			s := ds.events[i].S
+			if _, ok := bySess[s]; !ok {
+				order = append(order, s)
+			}
+			bySess[s] = append(bySess[s], i)
+		}
+		for _, s := range order {
+			src, ok := sessSource[s]
+			if !ok {
+				src = "Direct"
+			}
+			part := &unit{key: s, visitor: u.visitor, evs: bySess[s], source: src}
+			if ds.matches(part, seg) {
+				return true
+			}
+		}
+		return false
+	case withinSeconds(seg.Within) > 0:
+		if len(u.evs) == 0 {
+			return ds.matches(u, seg)
+		}
+		until := ds.events[u.evs[0]].T + withinSeconds(seg.Within)
+		part := &unit{key: u.key, visitor: u.visitor, source: u.source}
+		for _, i := range u.evs {
+			if ds.events[i].T >= until {
+				break
+			}
+			part.evs = append(part.evs, i)
+		}
+		return ds.matches(part, seg)
+	}
+	return ds.matches(u, seg)
+}
+
+func (ds *EventDataset) matches(u *unit, seg EventSegment) bool {
+	if len(seg.Conditions) == 0 {
+		return true
+	}
+	anyOf := seg.Match == "any"
+	for _, c := range seg.Conditions {
+		ok := ds.test(u, c)
+		if c.Not {
+			ok = !ok
+		}
+		if anyOf && ok {
+			return true
+		}
+		if !anyOf && !ok {
+			return false
+		}
+	}
+	return !anyOf
+}
+
+func atLeast(n int) int {
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func (ds *EventDataset) test(u *unit, c EventCondition) bool {
+	switch c.Kind {
+	case "came_from":
+		for _, v := range c.Values {
+			if u.source == v {
+				return true
+			}
+		}
+		return false
+	case "pages":
+		need, have := atLeast(c.N), 0
+		for _, i := range u.evs {
+			e := &ds.events[i]
+			if ds.isPage(e) && PathMatches(c.Pattern, e.P) {
+				if have++; have >= need {
+					return true
+				}
+			}
+		}
+		return false
+	case "event":
+		need, have := atLeast(c.N), 0
+		for _, i := range u.evs {
+			e := &ds.events[i]
+			if e.E != c.Name {
+				continue
+			}
+			if !propsPass(filtersOf(c.Prop, c.Values, c.Props), e.Props) {
+				continue
+			}
+			if have++; have >= need {
+				return true
+			}
+		}
+		return false
+	case "sequence":
+		return len(c.Steps) > 0 && ds.seqReached(u.evs, c.Steps, windowSeconds(c.Window), c.Scope == "session") >= len(c.Steps)
+	case "attr":
+		for _, i := range u.evs {
+			e := &ds.events[i]
+			v := e.Device
+			if c.Field == "country" {
+				v = e.Country
+			}
+			if contains(c.Values, v) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// PathMatches reports whether path p matches pattern: "" matches every
+// page, "/x/*" every page under /x/ (and /x itself), anything else only
+// that path.
+func PathMatches(pattern, p string) bool {
+	if pattern == "" {
+		return true
+	}
+	if base, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(p, base) || p == strings.TrimSuffix(base, "/")
+	}
+	return p == pattern
+}
+
+// PagePattern is the pattern the page offers for a path: its first
+// directory with "/*", or the path itself at the top level.
+func PagePattern(p string) string {
+	rest := strings.TrimPrefix(p, "/")
+	if i := strings.Index(rest, "/"); i >= 0 {
+		return "/" + rest[:i] + "/*"
+	}
+	return p
+}
+
+func (ds *EventDataset) choices(us []*unit) EventChoices {
+	type tally map[string]map[string]bool // value -> visitors
+	add := func(t tally, v, vis string) {
+		if v == "" {
+			return
+		}
+		if t[v] == nil {
+			t[v] = map[string]bool{}
+		}
+		t[v][vis] = true
+	}
+	src, pages, evs, ctry, dev := tally{}, tally{}, tally{}, tally{}, tally{}
+	props := map[string]map[string]tally{} // event -> prop -> value
+	for _, u := range us {
+		add(src, u.source, u.visitor)
+		for _, i := range u.evs {
+			e := &ds.events[i]
+			if ds.isPage(e) && e.P != "" {
+				add(pages, PagePattern(e.P), u.visitor)
+			}
+			if !ds.isPage(e) && e.E != "session_start" && e.E != "pageview" {
+				add(evs, e.E, u.visitor)
+				for k, v := range e.Props {
+					if props[e.E] == nil {
+						props[e.E] = map[string]tally{}
+					}
+					if props[e.E][k] == nil {
+						props[e.E][k] = tally{}
+					}
+					add(props[e.E][k], v, u.visitor)
+				}
+			}
+			add(ctry, e.Country, u.visitor)
+			add(dev, e.Device, u.visitor)
+		}
+	}
+	topN := func(t tally, n int) []EventChoice {
+		out := make([]EventChoice, 0, len(t))
+		for v, s := range t {
+			out = append(out, EventChoice{Value: v, Visitors: len(s)})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Visitors != out[j].Visitors {
+				return out[i].Visitors > out[j].Visitors
+			}
+			return out[i].Value < out[j].Value
+		})
+		if len(out) > n {
+			out = out[:n]
+		}
+		return out
+	}
+	top := func(t tally) []EventChoice { return topN(t, topEventValues) }
+	c := EventChoices{Sources: top(src), Pages: top(pages), Countries: top(ctry), Devices: top(dev), Events: []EventName{}}
+	for _, ch := range topN(evs, topEventNames) {
+		n := EventName{EventChoice: ch}
+		if p := props[ch.Value]; len(p) > 0 {
+			n.Props = map[string][]EventChoice{}
+			for k, t := range p {
+				n.Props[k] = top(t)
+			}
+		}
+		c.Events = append(c.Events, n)
+	}
+	return c
+}
+
+// EventColumns are the columns an events extract has, in this order.
+var EventColumns = []string{"d", "v", "s", "t", "e", "p", "h", "c", "dv", "q"}
+
+// ParseEventRow turns one extract row (EventColumns, as strings) into an
+// Event. ok is false for a row without a visitor, session or time.
+func ParseEventRow(r []string) (Event, string, bool) {
+	if len(r) < len(EventColumns) {
+		return Event{}, "", false
+	}
+	t, err := strconv.ParseInt(strings.TrimSpace(r[3]), 10, 64)
+	if err != nil || r[1] == "" || r[2] == "" {
+		return Event{}, "", false
+	}
+	return Event{V: r[1], S: r[2], T: t, E: r[4], P: r[5], Host: r[6], Country: r[7], Device: r[8]}, r[0], true
+}

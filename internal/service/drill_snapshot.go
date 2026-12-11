@@ -30,6 +30,15 @@ type DrillSnapshot struct {
 	// Widgets is each dashboard dataset's result, keyed by
 	// DashboardWidgetKey(dir, dataset SQL).
 	Widgets map[string]*observability.QueryResult `json:"widgets,omitempty"`
+	// Segments is each segment source's session rows (ADR-037), keyed
+	// as Widgets. They are kept apart from Widgets so that no dashboard
+	// query serves them, and the hosted server drops them from the
+	// summary it serves (StripSegmentRows).
+	Segments map[string]*observability.QueryResult `json:"segments,omitempty"`
+	// Events is each event source's extract (ADR-038), with the extract
+	// rules applied on the Mac. Dropped from the served summary like
+	// Segments.
+	Events []EventExtract `json:"events,omitempty"`
 	// Notes say what was left out and why.
 	Notes []string `json:"notes,omitempty"`
 }
@@ -67,8 +76,11 @@ func (s *Service) WithCatalogSnapshot(fn CatalogSnapshotFunc) *Service {
 
 // SnapshotBudget bounds the snapshot's time, apart from the summary's:
 // what is not done by then is left out with a note, and the summary is
-// published anyway (slice 5 review, finding 3). A var for tests.
-var SnapshotBudget = 15 * time.Second
+// published anyway (slice 5 review, finding 3). 60 s: on a local
+// warehouse each dataset is a Spark query of a few seconds, and 15 s
+// covered the catalog and one dashboard at most, so a segment source
+// (ADR-037) was never reached. A var for tests.
+var SnapshotBudget = 60 * time.Second
 
 // drillSnapshot builds the snapshot of a local-warehouse workspace, or nil
 // when the workspace has not turned it on (hosted.snapshot, ADR-036: off
@@ -117,10 +129,28 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 		}
 	}
 
+	s.snapshotDashboards(ctx, snap, now, outOfTime)
+	// Event sources (ADR-038) last: the dashboards and table snapshots
+	// were published before them and keep their time, and at the cap the
+	// oldest events go first (marshalWithinCap).
+	if len(tables) > 0 && !outOfTime("segment events") {
+		ex, notes, err := s.BuildEventExtracts(ctx)
+		snap.Notes = append(snap.Notes, notes...)
+		if err != nil {
+			snap.Notes = append(snap.Notes, "segment events not published: "+err.Error())
+		} else {
+			snap.Events = ex
+		}
+	}
+	return snap
+}
+
+// snapshotDashboards adds each dashboard dataset's result to snap.
+func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, now time.Time, outOfTime func(string) bool) {
 	list, err := s.ListDashboards(ctx)
 	if err != nil {
 		snap.Notes = append(snap.Notes, "dashboards not published: "+err.Error())
-		return snap
+		return
 	}
 	for _, sum := range list {
 		d, err := s.GetDashboard(ctx, sum.Slug)
@@ -131,16 +161,30 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 		resolveControlDefaults(d.Controls, d.Datasets, params, now)
 		for _, ds := range d.Datasets {
 			if outOfTime(fmt.Sprintf("dashboard %s dataset %s", sum.Slug, ds.Name)) {
-				return snap
+				return
 			}
 			expanded, err := expandPlaceholders(ds.SQL, params)
 			if err != nil {
 				snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", sum.Slug, ds.Name, err))
 				continue
 			}
-			res, err := s.Query(ctx, expanded, QueryOptions{Dir: ds.Dir, MaxRows: DrillWidgetRows})
+			// The segment source (ADR-037) keeps its session rows, up to
+			// SegmentSnapshotRows; a widget result keeps DrillWidgetRows.
+			isSegments := d.Segments != nil && d.Segments.Dataset == ds.Name
+			maxRows := DrillWidgetRows
+			if isSegments {
+				maxRows = SegmentSnapshotRows
+			}
+			res, err := s.Query(ctx, expanded, QueryOptions{Dir: ds.Dir, MaxRows: maxRows})
 			if err != nil {
 				snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", sum.Slug, ds.Name, err))
+				continue
+			}
+			if isSegments {
+				if snap.Segments == nil {
+					snap.Segments = map[string]*observability.QueryResult{}
+				}
+				snap.Segments[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
 				continue
 			}
 			if snap.Widgets == nil {
@@ -149,7 +193,6 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 			snap.Widgets[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
 		}
 	}
-	return snap
 }
 
 // scrubPaths removes paths on the Mac from a catalog listing (slice 5

@@ -1361,6 +1361,10 @@ func StepTimeWindow(events []sfntypes.HistoryEvent, step string) (start, end tim
 // (isAthenaMissingTableErr → empty result) stays with each caller — the
 // methods disagree on it deliberately.
 func (c *CloudProvider) runAthenaSelect(ctx context.Context, sql string, limit int) ([]athenatypes.Row, bool, *athenatypes.ResultSet, error) {
+	if limit > 0 {
+		// The header row plus one more, so truncation is seen.
+		ctx = context.WithValue(ctx, resultRowsKey{}, limit+2)
+	}
 	rs, err := runAthenaQuery(ctx, c.athena, c.athenaOutputBucket, c.athenaWorkGroup, sql)
 	if err != nil {
 		return nil, false, nil, err
@@ -1378,6 +1382,16 @@ func (c *CloudProvider) runAthenaSelect(ctx context.Context, sql string, limit i
 }
 
 type freshReadsKey struct{}
+
+// resultRowsKey carries how many result rows (with the header) a query
+// wants. runAthenaQuery pages GetQueryResults (1000 rows a page) until it
+// has that many; without it, it reads one page, as before.
+type resultRowsKey struct{}
+
+func resultRows(ctx context.Context) int {
+	v, _ := ctx.Value(resultRowsKey{}).(int)
+	return v
+}
 
 // WithFreshReads returns a context whose Athena queries skip result reuse,
 // for a caller that must see a run that finished seconds ago (the hosted
@@ -1460,7 +1474,22 @@ func runAthenaQuery(ctx context.Context, ac AthenaClient, outputBucket, workgrou
 			if resOut.ResultSet == nil {
 				return &athenatypes.ResultSet{}, nil
 			}
-			return resOut.ResultSet, nil
+			rs := resOut.ResultSet
+			want := resultRows(ctx)
+			for next := resOut.NextToken; next != nil && len(rs.Rows) < want; next = resOut.NextToken {
+				resOut, err = ac.GetQueryResults(ctx, &athena.GetQueryResultsInput{
+					QueryExecutionId: aws.String(queryID),
+					NextToken:        next,
+				})
+				if err != nil {
+					return nil, fmt.Errorf("GetQueryResults: %w", err)
+				}
+				if resOut.ResultSet == nil {
+					break
+				}
+				rs.Rows = append(rs.Rows, resOut.ResultSet.Rows...)
+			}
+			return rs, nil
 		case athenatypes.QueryExecutionStateFailed, athenatypes.QueryExecutionStateCancelled:
 			reason := ""
 			if execOut.QueryExecution.Status.StateChangeReason != nil {

@@ -230,6 +230,19 @@ type Service struct {
 	// legacy-dashboard migration has run).
 	dashResolver *observability.Resolver
 	dashMu       sync.Mutex
+	// Segments (ADR-037): the saved-segment store, how a source dataset
+	// runs, and the parsed rows of each source.
+	segStore SegmentStore
+	segRows  SegmentRowsFunc
+	segCache segmentCache
+	// Event sources (ADR-038): how the extracts are read (nil: built on
+	// this machine from the Ready tables) and their parsed cache.
+	evExtracts EventExtractsFunc
+	evCache    eventCache
+	// segMu serializes saved-segment writes; segReadOnly refuses them
+	// when no store was set (the Mac's read-only UI).
+	segMu        sync.Mutex
+	segReadOnly  bool
 	dashImported bool
 
 	// notebookRunner is the REPL pool for notebook cell execution
@@ -296,6 +309,10 @@ type Service struct {
 	// catalogSnapshotFn reads the catalog listing for a local-warehouse
 	// workspace's published snapshot (ADR-036); wired by wsdeps.
 	catalogSnapshotFn CatalogSnapshotFunc
+	// segCatalogFn and hostedMappingsFn: the segment data choice
+	// (ADR-038 point 1, segment_mapping.go).
+	segCatalogFn     SegmentCatalogFunc
+	hostedMappingsFn HostedMappingsFunc
 
 	// runTerraform execs `terraform` with args in dir. exitCode is
 	// terraform's own exit status (0 success; with -detailed-exitcode,

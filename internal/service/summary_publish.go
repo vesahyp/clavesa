@@ -177,9 +177,12 @@ func (s *Service) PublishAfterRun(ctx context.Context) (*PublishResult, error) {
 // about 100 to 160 KB; the snapshot fills the rest.
 const PublishMaxBytes = 2 << 20
 
-// marshalWithinCap marshals sum, and when it is over max drops the
-// snapshot's widget results, then its table snapshots, one at a time, each
-// with a note, until it fits. The runs part is never dropped.
+// marshalWithinCap marshals sum, and when it is over max first drops the
+// oldest quarter of the largest event extract (ADR-038; marked
+// truncated, one note), then the snapshot's widget results, then its
+// table snapshots, one at a time, each with a note, until it fits. The
+// runs part is never dropped. When nothing is left to drop it returns
+// the oversize body, as before.
 func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 	body, err := json.Marshal(sum)
 	if err != nil || len(body) <= max || sum.Drill == nil || sum.Drill.Snapshot == nil {
@@ -198,8 +201,26 @@ func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 		snaps[k] = v
 	}
 	snap.Widgets, snap.Snapshots = widgets, snaps
+	events := append([]EventExtract(nil), snap.Events...)
+	snap.Events = events
+	eventsNoted := false
 	for len(body) > max {
+		big := -1
+		for i := range events {
+			if len(events[i].Rows) > 0 && (big < 0 || len(events[i].Rows) > len(events[big].Rows)) {
+				big = i
+			}
+		}
 		switch {
+		case big >= 0:
+			// Rows are newest first: keep the newest three quarters.
+			x := &events[big]
+			x.Rows = x.Rows[:len(x.Rows)*3/4]
+			x.Truncated = true
+			if !eventsNoted {
+				snap.Notes = append(snap.Notes, "the oldest segment events were left out: the published summary is capped at 2 MB")
+				eventsNoted = true
+			}
 		case len(widgets) > 0:
 			for k := range widgets {
 				delete(widgets, k)

@@ -53,6 +53,10 @@ const Dashboards = lazy(() =>
 const Dashboard = lazy(() =>
   import("@/pages/Dashboard").then((m) => ({ default: m.Dashboard })),
 );
+// ADR-037: the segment builder, recharts too.
+const Segments = lazy(() =>
+  import("@/pages/Segments").then((m) => ({ default: m.Segments })),
+);
 // Hosted mode (ADR-032) only: the sign-in gate and its Cognito client.
 // Lazy, so the local and multi-workspace UIs never download it.
 const HostedGate = lazy(() => import("@/hosted/HostedGate"));
@@ -157,7 +161,7 @@ const app = (
             <Route path="/overview" element={<WorkspaceHome />} />
             <Route
               path="/tables/:catalog/:schema/:table"
-              element={<OnTheMac title="Table"><TableDetail /></OnTheMac>}
+              element={<OnTheMac title="Table" snapshot><TableDetail /></OnTheMac>}
             />
             <Route path="/sources" element={<OnTheMac title="Sources"><Sources /></OnTheMac>} />
             <Route path="/credentials" element={readOnlyAlt(<Credentials />, "Credentials", NOT_HOSTED.credentials)} />
@@ -193,6 +197,17 @@ const app = (
                     <Dashboard />
                   </Suspense>
                 </OnTheMac>
+              }
+            />
+            {/* No OnTheMac: a local workspace publishes its sessions
+                rows in the snapshot (ADR-037 point 4), and the page
+                shows the server's own answer when it has none. */}
+            <Route
+              path="/segments"
+              element={
+                <Suspense fallback={null}>
+                  <Segments />
+                </Suspense>
               }
             />
           </Route>

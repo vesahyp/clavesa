@@ -58,7 +58,7 @@ func TestReadOnly_EveryWriteRouteAnswers405(t *testing.T) {
 			continue
 		}
 		seen[p] = true
-		if isRead(method) || p == PostReadRoute {
+		if isRead(method) || IsPostReadRoute(p) {
 			continue
 		}
 		writes++
@@ -119,8 +119,8 @@ func TestReadOnly_ReadRoutesPass(t *testing.T) {
 			}
 			continue
 		}
-		if p == PostReadRoute {
-			continue // ADR-034, TestReadOnly_OnePostRead
+		if IsPostReadRoute(p) {
+			continue // ADR-034, ADR-037, TestReadOnly_OnePostRead
 		}
 		w := httptest.NewRecorder()
 		guarded.ServeHTTP(w, httptest.NewRequest(method, concretePath(path), nil))
@@ -156,9 +156,10 @@ func TestBuildWorkspaceMux_ReadOnlyFlag(t *testing.T) {
 	}
 }
 
-// TestReadOnly_OnePostRead: exactly one route that is not GET or HEAD
-// passes the guard, POST /dashboards/query (ADR-034), at every mount
-// point; POST /data/query and every other POST still answer 405.
+// TestReadOnly_OnePostRead: exactly the PostReadRoutes pass the guard
+// among the routes that are not GET or HEAD: POST /dashboards/query
+// (ADR-034), POST /segments/query and POST /segments/saved (ADR-037), at
+// every mount point; POST /data/query and every other POST answer 405.
 func TestReadOnly_OnePostRead(t *testing.T) {
 	rec, _ := recordWorkspaceRoutes(t)
 	passed := 0
@@ -173,22 +174,24 @@ func TestReadOnly_OnePostRead(t *testing.T) {
 		guarded.ServeHTTP(w, httptest.NewRequest(method, concretePath(path), nil))
 		if w.Code != http.StatusMethodNotAllowed {
 			passed++
-			if p != PostReadRoute {
+			if !IsPostReadRoute(p) {
 				t.Errorf("%s passes the read-only guard", p)
 			}
 		}
 	}
-	if passed != 1 {
-		t.Errorf("%d non-GET routes pass, want exactly 1 (%s)", passed, PostReadRoute)
+	if passed != len(PostReadRoutes) {
+		t.Errorf("%d non-GET routes pass, want exactly %d (%v)", passed, len(PostReadRoutes), PostReadRoutes)
 	}
-	for _, path := range []string{"/dashboards/query", "/api/dashboards/query", "/w/smoke2/api/dashboards/query"} {
+	for _, path := range []string{"/dashboards/query", "/api/dashboards/query", "/w/smoke2/api/dashboards/query",
+		"/segments/query", "/api/segments/saved", "/w/smoke2/api/segments/query"} {
 		w := httptest.NewRecorder()
 		guarded.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
 		if w.Code != http.StatusOK {
 			t.Errorf("POST %s: %d, want it passed", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/data/query", "/w/smoke2/api/data/query", "/dashboards", "/w/a/b/api/dashboards/query", "/dashboards/query/x"} {
+	for _, path := range []string{"/data/query", "/w/smoke2/api/data/query", "/dashboards", "/w/a/b/api/dashboards/query", "/dashboards/query/x",
+		"/segments/sources", "/segments/query/x", "/w/a/b/api/segments/saved"} {
 		w := httptest.NewRecorder()
 		guarded.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
 		if w.Code != http.StatusMethodNotAllowed {

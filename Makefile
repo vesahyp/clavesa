@@ -1,4 +1,4 @@
-.PHONY: setup dev build build-bin build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-nav-shots ui-dashboard-shots ui-chart-motion hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-live-check ui-day-windows-check ui-chart-logic-check ui-time-range-check errors
+.PHONY: setup dev build build-bin build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors
 
 RUNNER_IMAGE   ?= clavesa/transform-runner
 RUNNER_VERSION ?= $(shell grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' internal/version/version.go | head -1)
@@ -80,6 +80,11 @@ test: test-go test-runner-py test-cli test-runner ui-new-pipeline-check ui-day-w
 
 test-go: ## Go unit tests (fast, no binary)
 	go test -v ./...
+
+fuzz-segments: ## Fuzz the cloud segment path (ADR-038, update 2026-12-10): hostile request bodies and leaf values never change the SQL that reaches Athena, a catalog name changes only its quoted self, and no answer carries an id or a value outside props_allow; FUZZTIME=60s per target
+	go test ./internal/api -run '^$$' -fuzz FuzzCloudSegmentsHTTP -fuzztime $(or $(FUZZTIME),60s)
+	go test ./internal/service -run '^$$' -fuzz FuzzCloudSegmentSQL -fuzztime $(or $(FUZZTIME),60s)
+	go test ./internal/service -run '^$$' -fuzz FuzzReadyAthenaSQLName -fuzztime $(or $(FUZZTIME),60s)
 
 test-go-race: ## The CLI package's unit tests three times under the race detector: parallel tests must not share state (the current-workspace file); PKG=./internal/cli COUNT=3
 	go test -race -count=$(or $(COUNT),3) $(or $(PKG),./internal/cli/)
@@ -234,6 +239,10 @@ ui-dashboard-shots: build ## Shots of dashboards and of every widget on an iPhon
 	cd ui && npx playwright install chromium
 	node ui/scripts/dashboard-phone-shots.mjs
 
+ui-segments-shots: $(if $(or $(LIVE),$(BASE_URL)),,build) ## Segments page (ADR-038) on an iPhone 16: EMPTY_WS=<a workspace with no event source> its empty state (admins: Choose a table; EMPTY_MAP=1 maps a table, MAP_TABLE=<name> picks it, and removes it again; EMPTY_ONLY=1 stops there), then start, came from, read pages, an event, compare with all, compare; checks the summary sentence, the chips, the size and Add a condition on the first screen, sizes change, no sideways scroll, no console error, no failed API call → .shots/segments/<WS>/ (WS=clavesa WS_DIR=~/Repositories/clavesa-dev/site/analytics; LIVE=1 the deployed hosted UI as the check user, WS=site-traffic, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/segments-shots.mjs
+
 ui-chart-motion: build ## Dashboard chart motion on an iPhone 16: first draw, a pie slice and bar_line series off and on, a period change, each sampled per frame (must move), and one step under prefers-reduced-motion; records .shots/motion/<DASHBOARD>-phone.webm (+ .mp4 with ffmpeg) and frames/ (WS_DIR, WS_NAME, DASHBOARD=heineli, PERIOD="Last 7 days", BASE_URL, AWS_PROFILE=webbaa for web-traffic)
 	cd ui && npx playwright install chromium
 	node ui/scripts/chart-motion.mjs
@@ -241,6 +250,14 @@ ui-chart-motion: build ## Dashboard chart motion on an iPhone 16: first draw, a 
 ui-nav-shots: ## Navigation design (docs/ideas/hosted-navigation.md): every page of its prototype at iPhone 16 and 1440x900, fails when a phone page scrolls sideways → .shots/nav/after/; BEFORE=1 the deployed hosted UI as the check user → .shots/nav/before/ (WS=smoke2, TABLE=<catalog>/<schema>/<table>, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/nav-shots.mjs
+
+ui-icons: ui/node_modules ## Draw the PNG icons in ui/public (favicon.png, apple-touch-icon, manifest icons) from ui/public/favicon.svg; commit the result
+	cd ui && npx playwright install chromium
+	node ui/scripts/make-icons.mjs
+
+ui-app-check: $(if $(LIVE),,build) ## The UI as an iPhone home-screen app: manifest, icons and meta answer 200 with no session, the top and bottom bars clear the safe areas at iPhone 16 → .shots/app/ (WS=smoke2 WS_DIR=~/clavesa-workspaces; BASE_URL=<running server>; LIVE=1 the deployed hosted UI as the check user, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/app-install-check.mjs
 
 ui-phone-shots: build ## iPhone 16 shots of the four hosted pages (ADR-032), one per page (the app has one dark theme), with console-error and horizontal-scroll checks → .shots/phone/ (WS_DIR=~/clavesa-workspaces WS_NAME=smoke2 PIPELINE=taxi RUN=<id>; BASE_URL=<a running server, e.g. make hosted-local> instead of starting clavesa ui; AWS_PROFILE passes through)
 	cd ui && npx playwright install chromium
@@ -264,7 +281,7 @@ HOSTED_TF_VARS       ?=
 hosted-init: ## Hosted UI: terraform init for hosted/infra (HOSTED_BACKEND_FLAGS for your own state bucket)
 	$(HOSTED_TF) init -input=false $(HOSTED_BACKEND_FLAGS)
 
-hosted-plan: hosted-build-lambda hosted/infra/.terraform ## Hosted UI: build the Lambda, plan into hosted/infra/tfplan (review it, then make hosted-apply)
+hosted-plan: hosted-build-lambda hosted/infra/.terraform ## Hosted UI: build the Lambda, plan into hosted/infra/tfplan (review it, then make hosted-apply). The provider profile is the Terraform variable aws_profile, not AWS_PROFILE, and the saved plan keeps it: for the admin role plan with HOSTED_TF_VARS="-var aws_profile=personal-admin"
 	$(HOSTED_TF) plan -input=false -out=tfplan $(HOSTED_TF_VARS)
 
 hosted-apply: ## Hosted UI: apply the saved plan hosted/infra/tfplan
@@ -304,6 +321,47 @@ hosted-tracking-check: build-ui ## Hosted UI: a ?__throw=1 build sends the e=err
 hosted-column-check: ## Hosted UI: what the check user sees of a table with column tags (EXPECT=hidden as a viewer, EXPECT=shown as an admin in group all; WS=smoke2 TABLE=clavesa_smoke2.taxi.trips COLUMN=trip_distance) → .shots/columns/
 	cd ui && npx playwright install chromium
 	node ui/scripts/column-access-check.mjs
+
+hosted-local-ws-check: ## Hosted UI: a local-warehouse workspace as an admin on an iPhone 16 (check user in group all for the run only): Catalog > schema > TABLE shows columns, row count, commits; MAP=1 maps TABLE for Segments (ROLES); SEGMENTS=1 the chart, a condition changes the size; AGG_TABLE (default daily) can be chosen with every column for every role; UNMAP=1 removes the mapping of TABLE; then OTHERS' tables → OUT (default .shots/local-ws/; WS=omatienoo-traffic TABLE=traffic/events, BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/local-ws-live-check.mjs
+
+hosted-segment-cloud-check: ## Hosted UI: Segments of a cloud workspace on an iPhone 16 as the check user, a viewer of WS for the run only: the source's visitors, Device is DEVICE, then the same query for START..END → OUT/counts.json (WS=web-traffic, SOURCE=heineli, DEVICE=mobile, START=2026-11-05, END=2026-12-04, OUT=docs/reviews/2026-12-10-segment-cloud/, BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/segment-cloud-live-check.mjs
+
+hosted-segment-within-check: ## Hosted UI: the When chip of Segments as an admin on an iPhone 16 (check user in group all for the run only): two conditions, same session, within 7 days, Save, reload; sizes → OUT/counts.json (WS=ecarbrowser-traffic, PAGES=3, EVENT=url_interest, OUT=docs/reviews/2026-12-08-segment-within/, BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/segment-within-live-check.mjs
+
+segment-within-reference: ## The sizes of make hosted-segment-within-check counted by DuckDB on the published extract, for the range in OUT/counts.json (WS, OUT, ZONE=UTC, PROFILE=personal)
+	@set -e; ws="$(or $(WS),ecarbrowser-traffic)"; out="$(or $(OUT),docs/reviews/2026-12-08-segment-within/)"; tmp="$$(mktemp -d)"; \
+	aws s3 cp "s3://clavesa-ui-data-$$(aws sts get-caller-identity --profile $(or $(PROFILE),personal) --query Account --output text)/summaries/$$ws.json" "$$tmp/s.json" --profile $(or $(PROFILE),personal) --only-show-errors; \
+	python3 -I scripts/segment-extract-csv.py "$$tmp/s.json" "$$tmp/e.csv"; \
+	duckdb -no-agent -c "SET VARIABLE csv='$$tmp/e.csv'; SET VARIABLE start_day='$$(jq -r .steps.any.range.start $$out/counts.json)'; SET VARIABLE end_day='$$(jq -r .steps.any.range.end $$out/counts.json)'; SET VARIABLE zone='$(or $(ZONE),UTC)'; SET VARIABLE pages=$$(jq -r .pages $$out/counts.json); SET VARIABLE event='$$(jq -r .event $$out/counts.json)';" -c ".read scripts/segment-within-reference.sql"; \
+	jq -c '{ui_all: .steps.any.total, ui_any_time: .steps.any.visitors, ui_same_session: .steps.session.visitors, ui_within_7d: .steps.within7d.visitors, range: .steps.any.range}' $$out/counts.json; rm -rf "$$tmp"
+
+hosted-segment-steps-check: ## Hosted UI: the narrowing steps of Segments as an admin on an iPhone 16 (check user in group all for the run only): three steps from the Add a step sheet with their counts, In this order, within 7 days, Save, reload, an older saved segment; OTHERS get the steps only; funnels → OUT/counts.json (WS=omatienoo-traffic, OTHERS="ecarbrowser-traffic site-traffic", STEPS="label|label|label", OUT=docs/reviews/2026-12-09-segment-steps/, BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/segment-steps-live-check.mjs
+
+segment-steps-reference: ## The funnels of make hosted-segment-steps-check counted independently in Python on the published extracts (OUT, PROFILE=personal)
+	@set -e; out="$(or $(OUT),docs/reviews/2026-12-09-segment-steps/)"; tmp="$$(mktemp -d)"; acct="$$(aws sts get-caller-identity --profile $(or $(PROFILE),personal) --query Account --output text)"; \
+	for ws in $$(jq -r '.workspaces | keys[]' $$out/counts.json); do aws s3 cp "s3://clavesa-ui-data-$$acct/summaries/$$ws.json" "$$tmp/$$ws.json" --profile $(or $(PROFILE),personal) --only-show-errors; done; \
+	python3 -I scripts/segment-steps-reference.py "$$tmp" "$$out/counts.json"; rm -rf "$$tmp"
+
+hosted-segment-props-check: ## Hosted UI: event-property where filters on Segments steps as an admin on an iPhone 16 (check user in group all for the run only): Add a step > Did screen > its values with counts > signin, then signin, then screen where name is map, In this order, starts with, Save, reload → OUT/counts.json (WS=omatienoo-traffic, EVENT, KEY, FIRST, MIDDLE, LAST, OUT=docs/reviews/2026-12-09-event-props/, BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/segment-props-live-check.mjs
+
+segment-props-reference: ## The counts of make hosted-segment-props-check counted independently in Python on the published extract, properties included (OUT, PROFILE=personal)
+	@set -e; out="$(or $(OUT),docs/reviews/2026-12-09-event-props/)"; tmp="$$(mktemp -d)"; acct="$$(aws sts get-caller-identity --profile $(or $(PROFILE),personal) --query Account --output text)"; \
+	for ws in $$(jq -r '.workspaces | keys[]' $$out/counts.json); do aws s3 cp "s3://clavesa-ui-data-$$acct/summaries/$$ws.json" "$$tmp/$$ws.json" --profile $(or $(PROFILE),personal) --only-show-errors; done; \
+	python3 -I scripts/segment-props-reference.py "$$tmp" "$$out/counts.json"; rm -rf "$$tmp"
+
+hosted-nav-rows-check: ## Hosted UI: the two-row phone top bar on an iPhone 16 as an admin (check user in group all for the run only): overview, pipelines, catalog, a table, dashboards, segments of every workspace matching MATCH (default -traffic$; WANT=<n> fails on another count) → OUT (default docs/reviews/2026-12-09-nav-rows/; BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/nav-rows-live-check.mjs
 
 hosted-live-check: ## Hosted UI: iPhone 16 run of the five pages against the deployed site as the check user from SSM (/clavesa-ui/check-user), no console error, no failed API call, no horizontal scroll → .shots/live/ (BASE_URL, WS=smoke2, LOCAL_WS=site-traffic, PIPELINE, RUN, PROFILE=personal; needs make hosted-init once). Desktop: every sidebar entry of WS and LOCAL_WS opens with no console error and no failed API call (ADR-033)
 	cd ui && npx playwright install chromium

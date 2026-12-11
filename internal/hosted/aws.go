@@ -106,6 +106,14 @@ type Workspaces struct {
 	// Store reads the stored summaries a local-warehouse workspace is
 	// served from (OpenLocal). Nil: local workspaces cannot be opened.
 	Store SummaryStore
+	// Segments returns the saved-segment store of a workspace (ADR-037).
+	// Nil: saved segments go to the workspace tree, which is not kept.
+	Segments func(workspace string) service.SegmentStore
+	// Data and DataBucket: the hosted data bucket through the Lambda's
+	// own role, for the segment loads' budget and audit lines
+	// (SegmentAthena). Nil: a cloud workspace has no event source.
+	Data       SegmentObjectClient
+	DataBucket string
 
 	mu    sync.Mutex
 	cache map[string]*openWorkspace
@@ -217,6 +225,25 @@ func (w *Workspaces) Open(ctx context.Context, e Entry) (*Workspace, error) {
 		ow.deps.Close()
 	}
 	deps := wsdeps.New(ctx, root, wsdeps.Options{Admin: e.Admin})
+	if w.Segments != nil {
+		deps.Svc.WithSegmentStore(w.Segments(e.Name))
+	}
+	// A cloud workspace's Ready tables are read through Athena with the
+	// fixed SQL of service.BuildCloudEventExtracts, under the scan budget
+	// and the audit line of SegmentAthena (ADR-038, update 2026-12-10).
+	// No data store: no event source.
+	if w.Data != nil && w.DataBucket != "" && deps.Clients.Athena != nil {
+		runner := &SegmentAthena{
+			Athena: deps.Clients.Athena, WorkGroup: deps.Clients.AthenaWorkGroup,
+			Data: w.Data, Bucket: w.DataBucket, Workspace: e.Name,
+		}
+		svc := deps.Svc
+		deps.Svc.WithEventExtracts(func(ctx context.Context) ([]service.EventExtract, error) {
+			return svc.BuildCloudEventExtracts(ctx, runner.Rows)
+		})
+	} else {
+		deps.Svc.WithEventExtracts(noEventExtracts)
+	}
 	ow.deps = deps
 	ow.etag = etag
 	ow.ws = &Workspace{
@@ -264,6 +291,9 @@ func (w *Workspaces) openLocal(ctx context.Context, e Entry) (*Workspace, error)
 	ws, deps, err := OpenLocal(ctx, filepath.Join(w.Root, e.Name), e, body)
 	if err != nil {
 		return nil, err
+	}
+	if w.Segments != nil {
+		deps.Svc.WithSegmentStore(w.Segments(e.Name))
 	}
 	if ow != nil && ow.deps != nil {
 		ow.deps.Close()
@@ -324,4 +354,3 @@ func syncTree(ctx context.Context, c *s3.Client, e Entry, root string) error {
 	}
 	return nil
 }
-

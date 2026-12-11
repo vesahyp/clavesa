@@ -232,7 +232,11 @@ func toServiceDashboard(d api.Dashboard) tuiservice.Dashboard {
 			Dir: x.Dir, SQL: x.SQL, Options: x.Options,
 		}
 	}
-	return tuiservice.Dashboard{Slug: d.Slug, Title: d.Title, Datasets: ds, Widgets: ws, Controls: cs}
+	out := tuiservice.Dashboard{Slug: d.Slug, Title: d.Title, Datasets: ds, Widgets: ws, Controls: cs}
+	if d.Segments != nil {
+		out.Segments = &tuiservice.DashboardSegments{Dataset: d.Segments.Dataset}
+	}
+	return out
 }
 
 func toAPIDashboard(d tuiservice.Dashboard) api.Dashboard {
@@ -257,7 +261,11 @@ func toAPIDashboard(d tuiservice.Dashboard) api.Dashboard {
 			Dir: x.Dir, SQL: x.SQL, Options: x.Options,
 		}
 	}
-	return api.Dashboard{Slug: d.Slug, Title: d.Title, Datasets: ds, Widgets: ws, Controls: cs, UpdatedAt: d.UpdatedAt}
+	out := api.Dashboard{Slug: d.Slug, Title: d.Title, Datasets: ds, Widgets: ws, Controls: cs, UpdatedAt: d.UpdatedAt}
+	if d.Segments != nil {
+		out.Segments = &api.DashboardSegments{Dataset: d.Segments.Dataset}
+	}
+	return out
 }
 
 func (b dashboardStoreBridge) ListDashboards(ctx context.Context) ([]api.DashboardSummary, error) {

@@ -400,7 +400,7 @@ func TestLambdaAlwaysReadOnly(t *testing.T) {
 			t.Errorf("route %q has no method", p)
 			continue
 		}
-		if method == http.MethodGet || method == http.MethodHead || p == ui.PostReadRoute {
+		if method == http.MethodGet || method == http.MethodHead || ui.IsPostReadRoute(p) {
 			continue // the one POST read: ADR-034, ui.TestReadOnly_OnePostRead
 		}
 		writes++
@@ -625,5 +625,17 @@ func TestRefresh(t *testing.T) {
 	}
 	if _, err := s.Invoke(context.Background(), json.RawMessage(`{"hello":1}`)); err == nil {
 		t.Error("an unknown event shape must fail")
+	}
+}
+
+func TestStripSegmentRows(t *testing.T) {
+	in := []byte(`{"name":"x","drill":{"version":1,"snapshot":{"at":"t","widgets":{"a":{}},"segments":{"k":{"rows":[["s1"]]}}}}}`)
+	out := string(StripSegmentRows(in))
+	if strings.Contains(out, "s1") || !strings.Contains(out, `"widgets"`) || !strings.Contains(out, `"name":"x"`) {
+		t.Fatalf("stripped = %s", out)
+	}
+	plain := []byte(`{"name":"x"}`)
+	if string(StripSegmentRows(plain)) != string(plain) {
+		t.Fatal("a body with no segment rows changed")
 	}
 }

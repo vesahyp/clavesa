@@ -85,6 +85,9 @@ const Dashboard = z.object({
   datasets: z.array(DashboardDataset).default([]),
   widgets: z.array(DashboardWidget).default([]),
   controls: z.array(DashboardControl).default([]),
+  // ADR-037: the dataset the Segments page filters. Not edited in the
+  // dashboard editor; kept here so a save passes it through unchanged.
+  segments: z.object({ dataset: z.string() }).optional(),
   updated_at: z.string().optional().default(""),
 });
 export type Dashboard = z.infer<typeof Dashboard>;
@@ -278,6 +281,7 @@ export interface DashboardInput {
   datasets: DashboardDataset[];
   widgets: DashboardWidget[];
   controls: DashboardControl[];
+  segments?: { dataset: string };
 }
 
 /** POST /api/dashboards — create a dashboard (409 if the slug is taken). */

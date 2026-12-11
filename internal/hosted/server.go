@@ -161,6 +161,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// A local workspace has only its stored summary: ?live=1 reads it too.
 	if rest == "/api/workspace/summary" && (r.URL.Query().Get("live") != "1" || e.Kind == KindLocal) {
 		if body, err := s.store.Get(r.Context(), name); err == nil && body != nil {
+			body = StripSegmentRows(body)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)
@@ -174,6 +175,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The segment data choice (ADR-038 point 1): admins map, viewers see.
+	r = r.WithContext(service.WithCanMap(r.Context(), viewerFrom(r.Context()).All()))
 	// Column tags: an admin (group "all") reads with the admin role.
 	if viewerFrom(r.Context()).All() {
 		e = e.AdminView()

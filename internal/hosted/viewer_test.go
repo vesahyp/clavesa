@@ -106,7 +106,8 @@ func TestPerWorkspaceViewers(t *testing.T) {
 		t.Error("a workspace the viewer may not see was opened")
 	}
 	// Every route of a workspace the viewer may not see, POST included.
-	for _, p := range []string{"/w/web-traffic/api/workspace/summary?live=1", "POST /w/web-traffic/api/dashboards/query"} {
+	for _, p := range []string{"/w/web-traffic/api/workspace/summary?live=1", "POST /w/web-traffic/api/dashboards/query",
+		"/w/web-traffic/api/segments/saved?source=x", "POST /w/web-traffic/api/segments/saved"} {
 		if c, _ := call(smokeOnly, p); c != 404 {
 			t.Errorf("ws-smoke2 %s: %d, want 404", p, c)
 		}
@@ -123,7 +124,8 @@ func TestPerWorkspaceViewers(t *testing.T) {
 	if c, _ := call(wtOnly, "/w/web-traffic/api/pipelines"); c != 200 {
 		t.Errorf("ws-web-traffic opens web-traffic: %d", c)
 	}
-	for _, p := range []string{"/w/smoke2/api/pipelines", "/w/smoke2/api/workspace/summary", "POST /w/smoke2/api/dashboards/query", "/api/stats"} {
+	for _, p := range []string{"/w/smoke2/api/pipelines", "/w/smoke2/api/workspace/summary", "POST /w/smoke2/api/dashboards/query",
+		"/w/smoke2/api/segments/saved?source=x", "POST /w/smoke2/api/segments/saved", "/api/stats"} {
 		if c, _ := call(wtOnly, p); c != 404 {
 			t.Errorf("ws-web-traffic %s: %d, want 404", p, c)
 		}
@@ -148,5 +150,37 @@ func TestPerWorkspaceViewers(t *testing.T) {
 	// The well-known document stays public.
 	if c, _ := call(nil, "/.well-known/clavesa.json"); c != 200 {
 		t.Errorf("well-known: %d", c)
+	}
+}
+
+// The segment data choice (ADR-038 point 1): only an admin (group all)
+// may save a column mapping; a viewer of the workspace sees it.
+func TestSegmentMappingAdminsOnly(t *testing.T) {
+	reg, err := ParseRegistry([]byte(testRegistry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []bool
+	op := &fakeOpener{ws: &Workspace{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, service.CanMapSegments(r.Context()))
+		w.WriteHeader(http.StatusOK)
+	})}}
+	s := NewServer(reg, service.HostedWellKnown{}, newMemStore(), op)
+	s.RequireViewer = true
+	for _, groups := range []string{"[ws-smoke2]", "[all]"} {
+		ev := events.APIGatewayV2HTTPRequest{
+			Version: "2.0", RawPath: "/w/smoke2/api/segments/tables",
+			RequestContext: events.APIGatewayV2HTTPRequestContext{
+				HTTP:       events.APIGatewayV2HTTPRequestContextHTTPDescription{Method: "GET", Path: "/w/smoke2/api/segments/tables"},
+				Authorizer: &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{JWT: &events.APIGatewayV2HTTPRequestContextAuthorizerJWTDescription{Claims: map[string]string{"cognito:groups": groups}}},
+			},
+		}
+		b, _ := json.Marshal(ev)
+		if _, err := s.Invoke(context.Background(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 2 || got[0] || !got[1] {
+		t.Fatalf("can map = %v, want [false true] (viewer, admin)", got)
 	}
 }

@@ -187,6 +187,7 @@ export function DashboardEditor({
         datasets,
         widgets,
         controls,
+        segments: initial.segments,
         updated_at: initial.updated_at,
       };
       saveDraft(initial.slug, spec);
@@ -195,6 +196,7 @@ export function DashboardEditor({
   }, [
     initial.slug,
     initial.updated_at,
+    initial.segments,
     title,
     datasets,
     widgets,
@@ -215,6 +217,7 @@ export function DashboardEditor({
       datasets,
       widgets,
       controls,
+      segments: initial.segments,
       updated_at: initial.updated_at,
     };
     const errors = validateDraft(draftSpec, columnsByDataset);
@@ -231,7 +234,9 @@ export function DashboardEditor({
       return;
     }
     setValidationErrors([]);
-    const input = { slug: initial.slug, title, datasets, widgets, controls };
+    // segments (ADR-037) is not edited here; pass it through so a save
+    // does not drop it.
+    const input = { slug: initial.slug, title, datasets, widgets, controls, segments: initial.segments };
     try {
       if (creating) {
         await createDashboard(input);

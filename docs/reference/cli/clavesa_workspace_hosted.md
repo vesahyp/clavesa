@@ -22,6 +22,7 @@ as a local workspace in the hosted UI's registry first.
 
   clavesa workspace hosted enable --url https://ui.clavesa.dev
   clavesa workspace hosted show
+  clavesa workspace hosted upload
   clavesa workspace hosted disable
 
 ## Usage
@@ -42,6 +43,7 @@ clavesa workspace hosted
 - [clavesa workspace hosted disable](clavesa_workspace_hosted_disable.md) — Remove the hosted block from clavesa.json
 - [clavesa workspace hosted enable](clavesa_workspace_hosted_enable.md) — Write the hosted block into clavesa.json
 - [clavesa workspace hosted show](clavesa_workspace_hosted_show.md) — Show the hosted block
+- [clavesa workspace hosted upload](clavesa_workspace_hosted_upload.md) — Upload the tree copy to the hosted UI without a deploy
 
 ## See also
 

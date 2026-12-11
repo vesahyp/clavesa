@@ -350,7 +350,9 @@ func TestDashboardsQueryEmptyDir(t *testing.T) {
 func TestDashboardQueryDeployedSQLOnly(t *testing.T) {
 	store := newFakeStore()
 	d := sampleDashboard("runs")
-	d.Datasets = append(d.Datasets, api.DashboardDataset{Name: "by_day", Dir: "taxi", SQL: "SELECT day FROM t WHERE day >= '{{from}}'"})
+	d.Datasets = append(d.Datasets, api.DashboardDataset{Name: "by_day", Dir: "taxi", SQL: "SELECT day FROM t WHERE day >= '{{from}}'"},
+		api.DashboardDataset{Name: "sessions", Dir: "taxi", SQL: "SELECT session_id FROM s"})
+	d.Segments = &api.DashboardSegments{Dataset: "sessions"}
 	store.dashboards[d.Slug] = d
 	seam := &fakeQuerySeam{result: &observability.QueryResult{}}
 	h := api.NewDashboardsHandler(store).WithQueryService(seam.fn).WithDeployedSQLOnly()
@@ -372,6 +374,7 @@ func TestDashboardQueryDeployedSQLOnly(t *testing.T) {
 		{"other SQL", `{"dir":"demo","sql":"SELECT * FROM bronze.cloudfront_raw"}`, http.StatusForbidden},
 		{"deployed SQL, other dir", `{"dir":"taxi","sql":"SELECT 1 AS n"}`, http.StatusForbidden},
 		{"one more clause", `{"dir":"demo","sql":"SELECT 1 AS n UNION ALL SELECT 2"}`, http.StatusForbidden},
+		{"the segment source (ADR-037)", `{"dir":"taxi","sql":"SELECT session_id FROM s"}`, http.StatusForbidden},
 	} {
 		seam.gotSQL = ""
 		if got := post(c.body); got != c.want {

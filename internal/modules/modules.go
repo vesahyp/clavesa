@@ -23,6 +23,13 @@ import (
 //go:embed all:files
 var FS embed.FS
 
+// AWSProviderRequirement is the required_providers entry every root that
+// clavesa generates (workspace, pipeline, maintenance) writes. The version is
+// exact, not a range: clavesa runs `terraform init -upgrade`, which ignores
+// the lock file. Pinned after HCSEC-2026-64 (HashiCorp CI breach,
+// 2026-12-05). Keep it the same as the pin in every modules/*/aws/versions.tf.
+const AWSProviderRequirement = `aws = { source = "hashicorp/aws", version = "= 6.73.0" }`
+
 // MetadataDirName is the workspace-relative directory that holds extracted
 // modules (and other Clavesa workspace metadata). v1.0.0 renames this
 // to ".clavesa".
@@ -89,6 +96,23 @@ func Extract(workspaceDir, moduleVersion string) error {
 		return fmt.Errorf("write sha stamp: %w", err)
 	}
 	return nil
+}
+
+// Refresh re-extracts the modules for moduleVersion when the workspace
+// already has that version extracted and it differs from the embedded tree.
+// It is a no-op when the version is not extracted (a workspace on an older
+// module version keeps its own tree until `clavesa workspace upgrade`).
+// Called before every `terraform init` that clavesa runs, so a binary with
+// changed module files (an exact provider pin, HCSEC-2026-64) reaches the
+// workspace before init can resolve a provider from the old constraints.
+func Refresh(workspaceDir, moduleVersion string) error {
+	if _, err := os.Stat(ExtractRoot(workspaceDir, moduleVersion)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return Extract(workspaceDir, moduleVersion)
 }
 
 // RelativeSource returns the value for a Terraform `source = "..."` attribute

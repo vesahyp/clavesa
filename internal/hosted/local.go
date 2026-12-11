@@ -67,6 +67,12 @@ var localRoutes = map[string]bool{
 	"/data/pipeline-cost":        true,
 	"/data/rightsize":            true,
 	"/dashboards":                true,
+	"/segments/sources":          true,
+	"/segments/query":            true,
+	"/segments/saved":            true,
+	"/segments/tables":           true,
+	"/segments/mapping":          true,
+	"/segments/notes":            true,
 }
 
 // LocalRoutes returns the paths a local workspace answers, sorted.
@@ -136,6 +142,9 @@ func OpenLocal(ctx context.Context, root string, e Entry, body []byte) (*Workspa
 	}
 	prov := newSummaryProvider(sum.Drill)
 	deps := wsdeps.New(ctx, root, wsdeps.Options{LocalProvider: prov})
+	deps.Svc.WithSegmentRows(snapshotSegmentRows(sum.Drill.Snapshot))
+	deps.Svc.WithEventExtracts(snapshotEventExtracts(sum.Drill.Snapshot))
+	deps.Svc.WithSegmentCatalog(snapshotCatalog(sum.Drill.Snapshot))
 	snapshotAt := ""
 	if sum.Drill.Snapshot != nil {
 		snapshotAt = sum.Drill.Snapshot.At

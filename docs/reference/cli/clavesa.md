@@ -35,6 +35,7 @@ Quick start:
 - [clavesa plan](clavesa_plan.md) — Plan the workspace infra and every pipeline (no apply)
 - [clavesa query](clavesa_query.md) — Run an ad-hoc SQL query against the workspace catalog
 - [clavesa runner](clavesa_runner.md) — Manage the PySpark runner image (Python deps, etc.)
+- [clavesa segments](clavesa_segments.md) — Size segments of a dashboard's sessions, and keep saved segments
 - [clavesa source](clavesa_source.md) — Manage workspace input sources (registry)
 - [clavesa sql](clavesa_sql.md) — SparkSQL tooling (parse-check, lint)
 - [clavesa stream](clavesa_stream.md) — Run stream nodes (Kinesis, Kafka) into Delta tables

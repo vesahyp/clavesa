@@ -314,11 +314,11 @@ func (s *Service) MigrateState(ctx context.Context, opts MigrateStateOptions) (M
 		if !result.Stacks[i].hasRemoteState {
 			continue
 		}
-		// A plain init first: after `workspace upgrade` the module sources
+		// An init -upgrade first (the exact provider pin ignores an older lock): after `workspace upgrade` the module sources
 		// point at a version directory terraform has not installed yet, and
 		// plan fails with "Module not installed". The backend is already
 		// S3 here, so this init moves nothing.
-		if code, err := s.runTerraform(ctx, dir, opts.stdout(), opts.stderr(), "init", "-input=false"); err != nil || code != 0 {
+		if code, err := s.runTerraform(ctx, dir, opts.stdout(), opts.stderr(), "init", "-upgrade", "-input=false"); err != nil || code != 0 {
 			result.Stacks[i].Plan = PlanError
 			msg := fmt.Sprintf("terraform init before plan exited %d", code)
 			if err != nil {

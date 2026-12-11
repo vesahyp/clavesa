@@ -5,7 +5,7 @@
  * carries the page links from md up; below md the bottom bar does.
  *
  * Hosted, the root pages' bottom bar is Workspaces and Site usage. Inside
- * a workspace the bar is the workspace's four sections (PhoneNav.tsx) and
+ * a workspace the bar is the workspace's five sections (PhoneNav.tsx) and
  * these two are in the workspace switcher (docs/ideas/hosted-navigation.md).
  * The local multi-workspace UI has no Stats page (its server has no
  * /api/stats), so its root gets no bar: one page needs none.
@@ -48,7 +48,7 @@ const PAGES: { key: SitePage; to: string; label: string; icon: LucideIcon }[] = 
 
 export function RootHeader({ title }: { title: string }) {
   return (
-    <header className="flex h-14 items-center gap-3 border-b border-border px-4 pt-[env(safe-area-inset-top)] md:px-6">
+    <header className="flex h-(--app-header-h) shrink-0 items-center gap-3 border-b border-border px-4 pt-[env(safe-area-inset-top)] md:px-6">
       <span className="text-base font-semibold tracking-tight">Clavesλ</span>
       <span className="text-sm text-muted-foreground md:hidden">{title}</span>
       {hasSiteNav ? (

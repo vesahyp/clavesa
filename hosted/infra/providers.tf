@@ -17,18 +17,20 @@ terraform {
     use_lockfile = true
   }
 
+  # Exact pins after HCSEC-2026-64 (HashiCorp CI breach, 2026-12-05);
+  # the lock file is not committed here. jeeves TODO.md lifts them.
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.80"
+      version = "= 5.100.0"
     }
     random = {
       source  = "hashicorp/random"
-      version = "~> 3.6"
+      version = "= 3.9.1"
     }
     archive = {
       source  = "hashicorp/archive"
-      version = "~> 2.4"
+      version = "= 2.8.1"
     }
   }
 }

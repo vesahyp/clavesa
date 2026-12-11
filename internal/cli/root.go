@@ -53,6 +53,7 @@ Quick start:
 		newCredentialCmd(),
 		newRunnerCmd(),
 		newDashboardsCmd(),
+		newSegmentsCmd(),
 		newNotebookCmd(),
 		newQueryCmd(),
 		newSQLCmd(),

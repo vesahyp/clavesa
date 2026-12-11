@@ -200,6 +200,31 @@ func registerWorkspaceRoutes(d WorkspaceDeps, r httputil.Router) {
 				return svc.Query(ctx, expanded, tuiservice.QueryOptions{Dir: dir, MaxRows: maxRows, Served: true})
 			})
 	}
+	if d.ReadOnly && wspkg.LoadWarehouse(workspace) == wspkg.WarehouseCloud {
+		// ADR-037: a segment source is a deployed dataset; read-only runs
+		// its template translated at deploy, with no placeholder from the
+		// request, as the deployed dashboard query does (ADR-034).
+		svc.WithSegmentRows(func(ctx context.Context, ds tuiservice.DashboardDataset) (*observability.QueryResult, error) {
+			tmpl, err := svc.ServingTemplate(ctx, ds.SQL)
+			if err != nil {
+				return nil, err
+			}
+			if err := tuiservice.CheckServedSelect(tmpl); err != nil {
+				return nil, err
+			}
+			expanded, err := dashboardsql.ExpandPlaceholders(tmpl, map[string]string{})
+			if err != nil {
+				return nil, err
+			}
+			return svc.Query(ctx, expanded, tuiservice.QueryOptions{Dir: ds.Dir, MaxRows: tuiservice.SegmentMaxRows, Served: true})
+		})
+	}
+	if d.ReadOnly {
+		// ADR-037 point 5: the read-only UI writes no workspace file; the
+		// hosted Lambda sets its own store, which still saves.
+		svc.WithSegmentsReadOnly()
+	}
+	segmentsHandler := api.NewSegmentsHandler(svc)
 	sourcesHandler := api.NewSourcesHandler(sourceRegistryBridge{svc: svc})
 	credentialsHandler := api.NewCredentialsHandler(credentialRegistryBridge{svc: svc})
 	notebooksHandler := api.NewNotebooksHandler(notebookRegistryBridge{svc: svc})
@@ -240,6 +265,7 @@ func registerWorkspaceRoutes(d WorkspaceDeps, r httputil.Router) {
 	statusHandler.RegisterRoutes(r)
 	catalogHandler.RegisterRoutes(r)
 	dashboardsHandler.RegisterRoutes(r)
+	segmentsHandler.RegisterRoutes(r)
 	sourcesHandler.RegisterRoutes(r)
 	credentialsHandler.RegisterRoutes(r)
 	notebooksHandler.RegisterRoutes(r)
@@ -253,22 +279,37 @@ func registerWorkspaceRoutes(d WorkspaceDeps, r httputil.Router) {
 	preview.RegisterRoutes(r, s3Client, hclParserFunc, resolveDirFunc)
 }
 
-// postReadRE matches the one read that uses POST and is allowed in
-// read-only mode (ADR-034): a dashboard widget query, at the bare path of
-// a workspace mux, under the local /api/, or under a hosted or
-// multi-workspace /w/<name>/api/.
-var postReadRE = regexp.MustCompile(`^(/w/[^/]+)?(/api)?/dashboards/query$`)
+// postReadRE matches the POST routes allowed in read-only mode, at the
+// bare path of a workspace mux, under the local /api/, or under a hosted
+// or multi-workspace /w/<name>/api/: a dashboard widget query (ADR-034),
+// a segment query and a saved-segment write (ADR-037).
+var postReadRE = regexp.MustCompile(`^(/w/[^/]+)?(/api)?/(dashboards/query|segments/query|segments/saved|segments/mapping|segments/notes)$`)
 
-// PostReadRoute is that route's pattern in the workspace route table.
+// PostReadRoute is the dashboard query's pattern in the route table.
 const PostReadRoute = "POST /dashboards/query"
+
+// PostReadRoutes are the patterns of every POST ReadOnlyGuard lets pass.
+var PostReadRoutes = []string{PostReadRoute, "POST /segments/query", "POST /segments/saved", "POST /segments/mapping", "POST /segments/notes"}
+
+// IsPostReadRoute reports whether pattern is one of PostReadRoutes.
+func IsPostReadRoute(pattern string) bool {
+	for _, p := range PostReadRoutes {
+		if p == pattern {
+			return true
+		}
+	}
+	return false
+}
 
 // ReadOnlyGuard answers 405 to every method except GET and HEAD, with a
 // JSON error body and `Allow: GET, HEAD`. It is the server half of
-// read-only mode (ADR-032 section 1); the IAM role is the other. One POST
-// passes (ADR-034): POST /dashboards/query, which the read-only dashboards
-// handler answers only for SQL that is a dataset of a deployed dashboard
-// spec (api.DashboardsHandler.WithDeployedSQLOnly). POST /data/query stays
-// refused.
+// read-only mode (ADR-032 section 1); the IAM role is the other. Three
+// POSTs pass: POST /dashboards/query (ADR-034), which the read-only
+// dashboards handler answers only for SQL that is a dataset of a deployed
+// dashboard spec (api.DashboardsHandler.WithDeployedSQLOnly); POST
+// /segments/query, which runs no SQL from the request (ADR-037); and POST
+// /segments/saved, which writes only the saved-segment store. POST
+// /data/query stays refused.
 func ReadOnlyGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead ||

@@ -1,6 +1,6 @@
 /**
  * PhoneNav — the bottom bar below the md breakpoint, where the sidebar is
- * hidden. Hosted and multi-workspace: the workspace's four sections
+ * hidden. Hosted and multi-workspace: the workspace's five sections
  * (lib/workspaceNav.ts), the same on every page of the workspace; only
  * the active marker moves (Vesa, 2026-11-16: "The ui bottom buttons
  * change, which is not good ux"). All workspaces and Site usage are in

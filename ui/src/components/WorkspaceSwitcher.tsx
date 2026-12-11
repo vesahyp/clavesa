@@ -184,7 +184,7 @@ export function SwitcherChip() {
         data-testid="ws-chip"
         onClick={() => setOpen(true)}
         aria-label={`Workspace ${runtimeConfig.workspace}, switch`}
-        className="flex min-h-11 max-w-[50%] shrink-0 items-center gap-1.5 rounded-full border border-border px-3 md:hidden"
+        className="flex min-h-11 min-w-0 max-w-[85%] items-center gap-1.5 rounded-full border border-border px-3 md:hidden"
       >
         <Dot health={health} />
         <span className="min-w-0 truncate font-mono text-sm font-semibold">{runtimeConfig.workspace}</span>

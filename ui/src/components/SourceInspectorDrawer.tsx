@@ -49,7 +49,7 @@ export function SourceInspectorDrawer({
   const name = nodeId.split(":").slice(1).join(":");
 
   return (
-    <aside className="fixed bottom-0 right-0 top-14 z-40 flex w-[400px] flex-col border-l border-border bg-card shadow-xl">
+    <aside className="fixed bottom-0 right-0 top-(--app-header-h) z-40 flex w-[400px] flex-col border-l border-border bg-card shadow-xl">
       <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <div className="truncate font-mono text-sm font-semibold">

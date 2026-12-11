@@ -17,9 +17,12 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spf13/cobra"
 
+	"github.com/vesahyp/clavesa/internal/modules"
 	"github.com/vesahyp/clavesa/internal/runner"
 	tuiservice "github.com/vesahyp/clavesa/internal/service"
 	"github.com/vesahyp/clavesa/internal/version"
@@ -196,6 +199,9 @@ func (d deployFlow) Run() error {
 	// apply, but cleaning up keeps the directory tidy.
 	_ = os.Remove(planPath)
 
+	if err := modules.Refresh(d.WorkspaceRoot, tuiservice.ModuleVersion); err != nil {
+		return fmt.Errorf("refresh modules: %w", err)
+	}
 	if err := d.tf("init", "-upgrade", "-input=false"); err != nil {
 		return fmt.Errorf("terraform init: %w", err)
 	}
@@ -483,6 +489,11 @@ func (d deployFlow) pushRunnerImage() error {
 			return fmt.Errorf("push runner image: docker push %s: %w", tag, err)
 		}
 	}
+
+	// The push succeeded, so the repository holds the new :latest: delete
+	// the images no Lambda or task definition uses (GH #114).
+	n, size, err := pruneRunnerImages(ctx, ecr.NewFromConfig(cfg), lambda.NewFromConfig(cfg), ecs.NewFromConfig(cfg), repoURL)
+	reportRunnerPrune(d.stdout(), d.stderr(), n, size, err)
 	return nil
 }
 
@@ -538,7 +549,13 @@ func (d deployFlow) tf(args ...string) error {
 // when `.terraform/` is current; on a fresh checkout or after `pipeline
 // upgrade` rewrites module versions it pulls the providers so the next
 // command doesn't fail with "Initialization required".
-func tfInit(dir string, stdout, stderr io.Writer) error {
+//
+// It first refreshes the workspace's extracted modules (modules.Refresh), so
+// the provider pins of this binary apply to the init.
+func tfInit(workspaceRoot, dir string, stdout, stderr io.Writer) error {
+	if err := modules.Refresh(workspaceRoot, tuiservice.ModuleVersion); err != nil {
+		return fmt.Errorf("refresh modules: %w", err)
+	}
 	c := exec.Command("terraform", "init", "-input=false")
 	c.Dir = dir
 	c.Stdout = stdout

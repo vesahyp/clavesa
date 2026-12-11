@@ -104,6 +104,16 @@ type Manifest struct {
 	// writes times in ("Europe/Helsinki"). Empty means the machine's local
 	// zone; $CLAVESA_TIME_ZONE wins over both (see TimeZone).
 	TimeZone string `json:"time_zone,omitempty"`
+	// Segments configures the segment builder (ADR-038).
+	Segments *Segments `json:"segments,omitempty"`
+}
+
+// Segments is the "segments" block of clavesa.json (ADR-038).
+type Segments struct {
+	// PropsAllow names the event property keys a published events
+	// extract keeps; every other key is dropped. Empty keeps none: a
+	// property value can be personal data (an email in `em`).
+	PropsAllow []string `json:"props_allow,omitempty"`
 }
 
 // AWSNamesWorkspace is the Manifest.AWSNames value for workspace-scoped names.
@@ -322,7 +332,7 @@ func WorkspaceMainTF(m *Manifest, moduleVersion string) string {
 	}
 	return fmt.Sprintf(`terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    `+modules.AWSProviderRequirement+`
   }
 %s}
 

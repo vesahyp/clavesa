@@ -35,9 +35,15 @@ function ShellFrame() {
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
       <AppSidebar />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-4 border-b border-border bg-background px-4 md:px-6">
-          {/* Hosted and multi-workspace, below md: back one level, the
-              parent and the workspace chip (docs/ideas/hosted-navigation.md).
+        <header
+          className={cn(
+            "flex shrink-0 items-center gap-4 border-b border-border bg-background px-4 pt-[env(safe-area-inset-top)] md:h-(--app-header-h) md:px-6",
+            // Hosted phone: two rows (PhoneTopRow), so the height follows them.
+            runtimeConfig.mode !== "local" ? "min-h-(--app-header-h)" : "h-(--app-header-h)",
+          )}
+        >
+          {/* Hosted and multi-workspace, below md: row 1 back one level and
+              the workspace chip, row 2 the path (docs/ideas/hosted-navigation.md).
               From md up: the full breadcrumb. The local UI keeps the
               breadcrumb on every width. */}
           {runtimeConfig.mode !== "local" && <PhoneTopRow crumbs={breadcrumbs} />}

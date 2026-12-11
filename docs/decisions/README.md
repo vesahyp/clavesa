@@ -51,3 +51,5 @@ Each ADR follows this structure:
 | [034](034-hosted-post-reads.md) | The hosted UI answers two reads that use POST, and runs no SQL that a request writes | Accepted |
 | [035](035-per-workspace-viewers.md) | A hosted UI user sees only the workspaces they are a viewer of, by Cognito group; a workspace they may not see does not exist for them | Accepted |
 | [036](036-local-warehouse-snapshots.md) | A local-warehouse workspace publishes a catalog snapshot and its dashboards' widget results at run end; ad-hoc query stays on the Mac | Accepted |
+| [037](037-segment-builder.md) | Segments are filtered on the server from a deployed sessions dataset; no condition from a request reaches SQL | Proposed |
+| [038](038-segment-builder-v2.md) | Segments are built over any mapped visitor table, with behaviour conditions, by SQL that the server composes from a fixed grammar with bound values | Accepted |

@@ -77,8 +77,9 @@ Changed before it shipped (v2.27.9):
    absent or true publishes names, types and counts only. The registry
    marks the seven traffic workspaces `personal_data`, and the Lambda
    serves no widget result for such an entry, whatever the Mac sent.
-3. **The snapshot never costs the summary.** It has its own 15-second
-   budget and publishes what finished, with notes; the role assume and
+3. **The snapshot never costs the summary.** It has its own budget
+   (15 seconds at first, 60 since 2026-12-06: ADR-037 found that 15
+   covered one dashboard of a local warehouse at most) and publishes what finished, with notes; the role assume and
    the upload have their own 15 seconds.
 4. **No path on the Mac.** Every catalog `location` is dropped, paths
    under the workspace become relative, and the publish drops a

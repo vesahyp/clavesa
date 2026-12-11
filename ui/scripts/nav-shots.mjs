@@ -116,7 +116,8 @@ async function shoot(ctx, name, url, action, ready) {
   if (ready) await ready(page);
   if (action === "switcher") await page.locator(ctx.__phone ? "[data-testid=ws-chip]" : "[data-testid=ws-switcher]").click();
   if (action === "path") {
-    if (ctx.__phone) await page.locator(APP || LIVE ? "[data-testid=phone-path]" : ".phoneOnly .more").click();
+    // The app shows the full path as the second header row; the prototype opens it.
+    if (ctx.__phone) { if (!(APP || LIVE)) await page.locator(".phoneOnly .more").click(); }
     else { await page.close(); return null; }
   }
   await sleep(250);

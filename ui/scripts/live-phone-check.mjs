@@ -25,8 +25,8 @@
 //   query is replaced. It is not a server answer and is not counted.
 //   The bottom bar (Vesa, 2026-11-16: "The ui bottom buttons change, which
 //   is not good ux"; 2026-11-21: docs/ideas/hosted-navigation.md): every
-//   page of a workspace shows its four sections, Overview, Pipelines,
-//   Catalog, Dashboards, with the same labels, hrefs and boxes; the root
+//   page of a workspace shows its five sections, Overview, Pipelines,
+//   Catalog, Dashboards, Segments, with the same labels, hrefs and boxes; the root
 //   pages show Workspaces and Site usage. Only the active item differs,
 //   and it carries the visible marker. Each item must be on top at its
 //   centre (not covered, so tappable). A section's own page (Overview,
@@ -705,8 +705,8 @@ function navProblems(pg, nav, ref) {
   if (!nav.items.length) return [...out, "bottom bar: no items"];
   const labels = nav.items.map((i) => i.label);
   // The root pages' bar is Workspaces and Site usage; inside a workspace
-  // it is the workspace's four sections (docs/ideas/hosted-navigation.md).
-  const wantLabels = isRootPage(pg) ? (seesAll ? "Workspaces|Site usage" : "Workspaces") : "Overview|Pipelines|Catalog|Dashboards";
+  // it is the workspace's five sections (docs/ideas/hosted-navigation.md).
+  const wantLabels = isRootPage(pg) ? (seesAll ? "Workspaces|Site usage" : "Workspaces") : "Overview|Pipelines|Catalog|Dashboards|Segments";
   if (labels.join("|") !== wantLabels) out.push(`bottom bar labels ${labels.join(" | ")}, want ${wantLabels.replaceAll("|", " | ")}`);
   const actives = nav.items.filter((i) => i.active).map((i) => i.testid);
   if (pg.active === null) {
@@ -1003,8 +1003,8 @@ try {
     const entries = (await page.locator("aside a[href]").evaluateAll((els) => els.map((a) => a.getAttribute("href"))))
       .filter((h) => h.startsWith(`/w/${wsq}`) && !h.includes("?") && !/\/dashboards\/./.test(h));
     const sections = entries.map((h) => h.replace(`/w/${wsq}`, "").replace(/\/$/, "") || "/");
-    if (sections.join(" ") !== "/ /pipelines /catalog /dashboards")
-      out.push(`sidebar sections ${sections.join(" ")}, want / /pipelines /catalog /dashboards`);
+    if (sections.join(" ") !== "/ /pipelines /catalog /dashboards /segments")
+      out.push(`sidebar sections ${sections.join(" ")}, want / /pipelines /catalog /dashboards /segments`);
     if (!(await page.locator('[data-testid="ws-switcher"]').count())) out.push("sidebar has no workspace switcher");
     for (const href of [...new Set(entries)]) {
       current = href.replace(`/w/${wsq}`, "") || "/";

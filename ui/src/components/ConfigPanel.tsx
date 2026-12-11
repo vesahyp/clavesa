@@ -1778,7 +1778,7 @@ export function ConfigPanel({
         expanded
           ? "absolute inset-0 z-50"
           : cn(
-              "fixed bottom-0 right-0 top-14 z-40",
+              "fixed bottom-0 right-0 top-(--app-header-h) z-40",
               isTransformNode ? "w-[500px]" : "w-[320px]"
             )
       )}

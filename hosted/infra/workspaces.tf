@@ -76,6 +76,9 @@ locals {
     { name = "keitos-traffic", kind = "local" },
     { name = "vinkki-traffic", kind = "local" },
     { name = "rakka-traffic", kind = "local" },
+    # ecarbrowser.fi, with a segments source (ADR-037);
+    # ecarbrowser docs/ideas/clavesa-traffic.md.
+    { name = "ecarbrowser-traffic", kind = "local" },
   ]
 
   # Only cloud workspaces send events, so only their accounts may put

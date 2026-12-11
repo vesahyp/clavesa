@@ -56,7 +56,7 @@ export function RunDetailSheet({ dir, runId, onClose }: RunDetailSheetProps) {
         onOpenAutoFocus={phonePage ? (e) => e.preventDefault() : undefined}
         className={
           phonePage
-            ? "top-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] border-l-0 shadow-none"
+            ? "top-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] pb-0 border-l-0 shadow-none"
             : undefined
         }
       >

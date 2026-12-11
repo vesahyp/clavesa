@@ -9,6 +9,7 @@ import (
 
 	"github.com/vesahyp/clavesa/internal/hclparser"
 	"github.com/vesahyp/clavesa/internal/identutil"
+	"github.com/vesahyp/clavesa/internal/modules"
 	"github.com/vesahyp/clavesa/internal/pathutil"
 	"github.com/vesahyp/clavesa/internal/workspace"
 )
@@ -60,7 +61,7 @@ func (s *Service) CreatePipeline(name, schema string) (string, error) {
 		mainTF = `# clavesa pipeline
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    ` + modules.AWSProviderRequirement + `
   }
 }
 `
@@ -68,7 +69,7 @@ terraform {
 		mainTF = `# clavesa pipeline
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    ` + modules.AWSProviderRequirement + `
   }
 }
 
@@ -81,7 +82,7 @@ data "terraform_remote_state" "workspace" {
 		mainTF = fmt.Sprintf(`# clavesa pipeline
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    `+modules.AWSProviderRequirement+`
   }
 }
 

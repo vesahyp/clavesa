@@ -607,7 +607,7 @@ func newPipelineTerraformCmd(tfSubcmd, short string) *cobra.Command {
 			if tfSubcmd == "plan" {
 				printMergeBoundWarnings(cmd.ErrOrStderr(), svc, dir)
 			}
-			if err := tfInit(dir, os.Stdout, os.Stderr); err != nil {
+			if err := tfInit(ws, dir, os.Stdout, os.Stderr); err != nil {
 				return fmt.Errorf("terraform init: %w", err)
 			}
 			c := exec.Command("terraform", tfSubcmd)
@@ -1070,7 +1070,7 @@ func destroyPipeline(cmd *cobra.Command, dir, ws string, skipSweep bool, glueDB 
 	if err != nil {
 		return err
 	}
-	if err := tfInit(dir, os.Stdout, os.Stderr); err != nil {
+	if err := tfInit(ws, dir, os.Stdout, os.Stderr); err != nil {
 		return fmt.Errorf("terraform init: %w", err)
 	}
 	args2 := []string{"destroy"}

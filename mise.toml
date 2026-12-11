@@ -1,4 +1,4 @@
 [tools]
 go = "1.24"
-node = "20"
+node = "24"
 terraform = "1.14.5"

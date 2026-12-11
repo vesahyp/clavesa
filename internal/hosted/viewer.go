@@ -10,6 +10,9 @@ import (
 // has already verified the token whose claims these are.
 type Viewer struct {
 	Groups map[string]bool
+	// Who names the user in an audit line: the email, else the Cognito
+	// user name, else the subject. Never used to decide access.
+	Who string
 }
 
 // GroupAll is the group that sees every workspace.
@@ -33,6 +36,12 @@ func (v *Viewer) All() bool { return v != nil && v.Groups[GroupAll] }
 // groups, which sees nothing.
 func viewerFromClaims(claims map[string]string) *Viewer {
 	v := &Viewer{Groups: map[string]bool{}}
+	for _, k := range []string{"email", "username", "cognito:username", "sub"} {
+		if c := strings.TrimSpace(claims[k]); c != "" {
+			v.Who = c
+			break
+		}
+	}
 	raw := strings.Trim(strings.TrimSpace(claims["cognito:groups"]), "[]")
 	for _, g := range strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' || r == ',' }) {
 		if g = strings.Trim(g, `"`); g != "" {

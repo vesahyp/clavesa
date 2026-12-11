@@ -25,6 +25,7 @@ import { AdhocQuery } from "@/components/AdhocQuery";
 import { EngineBadge } from "@/components/EngineBadge";
 import { CopyButton } from "@/components/CopyButton";
 import { LineagePanel } from "@/components/LineagePanel";
+import { useSummaryOnly } from "@/hooks/useSummaryOnly";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -79,6 +80,10 @@ export function TableDetail() {
   const sqlPath = `${database}.${tableName}`;
 
   const catalog = useCatalogTables();
+  // A hosted local-warehouse workspace (ADR-036): the page reads only its
+  // published snapshot (columns, types, commits with row counts). Rows,
+  // column stats, storage and lineage stay on the Mac.
+  const summaryOnly = useSummaryOnly();
   // ADR-019 dropped the `__default` suffix from single-output tables. Existing
   // dashboard links + bookmarks may still carry the suffix; new tables on disk
   // don't. Match the URL against either form so both bookmark shapes resolve.
@@ -140,7 +145,7 @@ export function TableDetail() {
   const pipelinesReady = pipelines.data !== undefined;
   const sample = useTableSample(database, tableName, SAMPLE_LIMIT, {
     dir: owningPipelineDir,
-    enabled: pipelinesReady,
+    enabled: pipelinesReady && !summaryOnly,
   });
   // Every clavesa-managed table is Delta under v2.0.0. The commit timeline
   // and column-stats panels render for any Delta table; non-clavesa tables
@@ -153,8 +158,8 @@ export function TableDetail() {
     { dir: owningPipelineDir },
   );
   const columnStats = useColumnStats(
-    isClavesaManaged ? database : "",
-    isClavesaManaged ? tableName : "",
+    isClavesaManaged && !summaryOnly ? database : "",
+    isClavesaManaged && !summaryOnly ? tableName : "",
     { dir: owningPipelineDir },
   );
 
@@ -248,11 +253,20 @@ export function TableDetail() {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <CreateDashboardButton
-              tableName={tableName}
-              tablePath={sqlPath}
-              owningPipelineDir={owningPipelineDir}
-            />
+            {snapshots.data?.latest_record_count != null && (
+              <span className="font-mono text-sm text-foreground" data-testid="table-row-count">
+                {snapshots.data.latest_record_count_approximate ? "~" : ""}
+                {snapshots.data.latest_record_count.toLocaleString()} rows
+              </span>
+            )}
+            {/* Read-only: a new dashboard cannot be saved there. */}
+            {!runtimeConfig.readOnly && (
+              <CreateDashboardButton
+                tableName={tableName}
+                tablePath={sqlPath}
+                owningPipelineDir={owningPipelineDir}
+              />
+            )}
             {tableMeta?.table_type && (
               <Badge variant="outline" className="font-mono">
                 {tableMeta.table_type}
@@ -288,11 +302,23 @@ export function TableDetail() {
               // per-column NULL%/examples cells show a skeleton instead of
               // "—", so "—" post-load unambiguously means "no data".
               sampleLoading={
-                !sample.data && (sample.isLoading || sample.isFetching)
+                !summaryOnly && !sample.data && (sample.isLoading || sample.isFetching)
               }
+              namesOnly={summaryOnly}
             />
           )}
         </div>
+
+        {summaryOnly && (
+          <p
+            className="mt-4 rounded-md border border-border bg-card p-4 text-sm text-muted-foreground"
+            data-testid="table-rows-on-mac"
+          >
+            The rows of this table stay on the Mac. This page shows the columns, types and row
+            counts that the Mac published at its last run. To read rows, open the table in
+            clavesa ui on the Mac.
+          </p>
+        )}
 
         {/* Read-only (hosted and --read-only): the route this pane calls,
             POST /data/query, is refused there, so no pane. */}
@@ -330,7 +356,7 @@ export function TableDetail() {
           </div>
         )}
 
-        {isClavesaManaged && (
+        {isClavesaManaged && !summaryOnly && (
           <div className="mt-6">
             <StorageLayoutCard
               isLoading={tablesState.isLoading}
@@ -343,7 +369,7 @@ export function TableDetail() {
             (node_runs, runs, tables) lack an owning_node and live outside the
             user's DAG, so showing them empty Upstream/Downstream messaging
             misleads about why nothing's there. */}
-        {tableMeta && owningPipelineDir && tableMeta.owning_node && (
+        {tableMeta && owningPipelineDir && tableMeta.owning_node && !summaryOnly && (
           <div className="mt-6">
             <LineagePanel
               dir={owningPipelineDir}
@@ -922,6 +948,7 @@ function LiteColumnsCard({
   sample,
   isLoading,
   sampleLoading,
+  namesOnly = false,
 }: {
   tableMeta: CatalogTable | undefined;
   /**
@@ -938,6 +965,8 @@ function LiteColumnsCard({
    * genuinely-empty column.
    */
   sampleLoading: boolean;
+  /** Names and types only: no sample exists (a hosted local workspace). */
+  namesOnly?: boolean;
 }) {
   // Column source: prefer whichever resolved first. The catalog stamp
   // (tableMeta.columns) and the sample's engine schema (sample.columns)
@@ -1011,6 +1040,18 @@ function LiteColumnsCard({
               }
             }
             const nullPct = sampleN > 0 ? nullCount / sampleN : null;
+            if (namesOnly) {
+              return (
+                <li
+                  key={c.name}
+                  className="flex items-baseline justify-between gap-3 px-4 py-3 text-xs md:px-6"
+                  data-testid="table-column"
+                >
+                  <span className="min-w-0 break-all font-mono text-foreground">{c.name}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{c.type}</span>
+                </li>
+              );
+            }
             return (
               <li key={c.name} className="grid grid-cols-12 items-start gap-x-3 gap-y-2 px-4 py-3 text-xs md:px-6">
                 {/* Phone: the name on its own line, whole (it wraps). */}

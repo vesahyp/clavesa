@@ -82,7 +82,7 @@ func TestCreatePipelineNoBackendMainTFByteIdentical(t *testing.T) {
 	want := `# clavesa pipeline
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    aws = { source = "hashicorp/aws", version = "= 6.73.0" }
   }
 }
 
@@ -114,7 +114,7 @@ func TestCreatePipelineLegacyWorkspaceMainTFByteIdentical(t *testing.T) {
 	want := `# clavesa pipeline
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    aws = { source = "hashicorp/aws", version = "= 6.73.0" }
   }
 }
 

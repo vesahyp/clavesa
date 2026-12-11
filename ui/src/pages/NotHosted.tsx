@@ -55,6 +55,7 @@ export function OnTheMac({
 }) {
   const summaryOnly = useSummaryOnly();
   const snapshotAt = useSnapshotAt();
+  const { pathname } = useLocation();
   if (!summaryOnly) return <>{children}</>;
   if (snapshot && snapshotAt) {
     return (
@@ -63,7 +64,8 @@ export function OnTheMac({
           className="mx-auto mt-4 w-full max-w-6xl px-4 text-xs text-muted-foreground md:px-6"
           data-testid="snapshot-as-of"
         >
-          As of {formatSnapshotAt(snapshotAt)}, from the Mac's last run. Dashboards show their default selection.
+          As of {formatSnapshotAt(snapshotAt)}, from the Mac's last run.
+          {pathname.includes("/dashboards") && " Dashboards show their default selection."}
         </p>
         {children}
       </>

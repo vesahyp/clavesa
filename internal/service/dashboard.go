@@ -121,6 +121,13 @@ type DashboardControl struct {
 	Options []string `json:"options,omitempty"`
 }
 
+// DashboardSegments names the dataset of a dashboard that is its segment
+// source (ADR-037): one row per session, with the columns the segments
+// package reads.
+type DashboardSegments struct {
+	Dataset string `json:"dataset"`
+}
+
 // Dashboard is the full spec returned by GetDashboard.
 type Dashboard struct {
 	Slug      string             `json:"slug"`
@@ -128,6 +135,7 @@ type Dashboard struct {
 	Datasets  []DashboardDataset `json:"datasets"`
 	Widgets   []DashboardWidget  `json:"widgets"`
 	Controls  []DashboardControl `json:"controls,omitempty"`
+	Segments  *DashboardSegments `json:"segments,omitempty"`
 	UpdatedAt string             `json:"updated_at,omitempty"`
 }
 
@@ -146,6 +154,7 @@ type dashboardFile struct {
 	Datasets           []DashboardDataset `json:"datasets,omitempty"`
 	Widgets            []DashboardWidget  `json:"widgets"`
 	Controls           []DashboardControl `json:"controls,omitempty"`
+	Segments           *DashboardSegments `json:"segments,omitempty"`
 }
 
 // WithResolver wires the observability resolver RenderDashboard uses to
@@ -542,6 +551,7 @@ func marshalDashboardFile(d Dashboard) ([]byte, error) {
 		Datasets: d.Datasets,
 		Widgets:  d.Widgets,
 		Controls: d.Controls,
+		Segments: d.Segments,
 	}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -656,6 +666,7 @@ func normalizeDashboardFile(slug string, f dashboardFile) Dashboard {
 		Datasets: f.Datasets,
 		Widgets:  f.Widgets,
 		Controls: f.Controls,
+		Segments: f.Segments,
 	}
 	if d.Title == "" {
 		d.Title = slug
@@ -735,6 +746,9 @@ func validateDashboard(d Dashboard) error {
 		if l.W < 1 || l.H < 1 || l.X < 0 || l.Y < 0 || l.X+l.W > 12 {
 			return fmt.Errorf("widget %q: layout out of the 12-column grid", w.ID)
 		}
+	}
+	if d.Segments != nil && !names[d.Segments.Dataset] {
+		return fmt.Errorf("segments: references unknown dataset %q", d.Segments.Dataset)
 	}
 	ctlNames := map[string]bool{}
 	for _, c := range d.Controls {

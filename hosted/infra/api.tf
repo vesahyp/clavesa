@@ -112,6 +112,14 @@ resource "aws_iam_role_policy" "api" {
         Action   = "s3:GetObject"
         Resource = "${aws_s3_bucket.data.arn}/stats/*"
       },
+      {
+        # Saved segments (ADR-037): segments/<workspace>/<dashboard>.json,
+        # written by POST /segments/saved. Nothing of a workspace.
+        Sid      = "SavedSegments"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = "${aws_s3_bucket.data.arn}/segments/*"
+      },
     ]
   })
 }

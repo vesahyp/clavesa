@@ -1040,7 +1040,7 @@ func newWorkspacePlanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := tfInit(root, os.Stdout, os.Stderr); err != nil {
+			if err := tfInit(root, root, os.Stdout, os.Stderr); err != nil {
 				return fmt.Errorf("terraform init: %w", err)
 			}
 			c := exec.Command("terraform", "plan")
