@@ -55,3 +55,4 @@ Each ADR follows this structure:
 | [038](038-segment-builder-v2.md) | Segments are built over any mapped visitor table, with behaviour conditions, by SQL that the server composes from a fixed grammar with bound values | Accepted; the property allowlist superseded by 039 |
 | [039](039-segment-props-all-keys.md) | A segment extract keeps every event property key, with no allowlist and no value redaction | Accepted |
 | [040](040-browser-language.md) | The tracker sends the browser language, and segments read it as a built-in visitor property | Accepted |
+| [041](041-known-users.md) | Signed-in users are linked to their browsers, and segments count people with the app's own plan | Accepted |

@@ -22,13 +22,14 @@ import {
   useSegmentTables,
   type EventSource,
   type SegmentRoles,
+  type SegmentUsers,
   type SegmentTable,
 } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 type Role = keyof SegmentRoles;
 
-const ROLES: { role: Role; label: string; required?: boolean }[] = [
+const ROLES: { role: Role; label: string; required?: boolean; help?: string; testId?: string }[] = [
   { role: "visitor", label: "Visitor" },
   { role: "time", label: "Time", required: true },
   { role: "page", label: "Page" },
@@ -36,6 +37,11 @@ const ROLES: { role: Role; label: string; required?: boolean }[] = [
   { role: "event", label: "Event name" },
   { role: "properties", label: "Properties" },
   { role: "session", label: "Session" },
+  {
+    role: "person",
+    label: "Person",
+    help: "the pipeline's person_id: the signed-in user, else the browser",
+  },
 ];
 
 export function DataChoice({
@@ -60,7 +66,7 @@ export function DataChoice({
   }
   const { tables, can_map: canMap } = q.data;
   if (editing) {
-    return <Columns table={editing} canMap={canMap} onDone={() => setEditing(null)} />;
+    return <Columns table={editing} tables={tables} canMap={canMap} onDone={() => setEditing(null)} />;
   }
   const title = (slug: string) => sources.find((s) => s.slug === slug)?.title || slug;
 
@@ -139,10 +145,22 @@ export function DataChoice({
 }
 
 /** The columns of one table: a select per role (admins), or the list. */
-function Columns({ table, canMap, onDone }: { table: SegmentTable; canMap: boolean; onDone: () => void }) {
+function Columns({
+  table,
+  tables,
+  canMap,
+  onDone,
+}: {
+  table: SegmentTable;
+  tables: SegmentTable[];
+  canMap: boolean;
+  onDone: () => void;
+}) {
   const qc = useQueryClient();
   const start: SegmentRoles = table.mapping?.roles ?? table.suggest;
   const [roles, setRoles] = useState<SegmentRoles>(start);
+  const [users, setUsers] = useState<Partial<SegmentUsers>>(table.mapping?.users ?? table.suggest_users ?? {});
+  const usersColumns = tables.find((t) => `${t.database}.${t.table}` === users.table)?.columns ?? [];
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [saved, setSaved] = useState(false);
@@ -172,7 +190,7 @@ function Columns({ table, canMap, onDone }: { table: SegmentTable; canMap: boole
       ) : (
         <>
           <dl className="space-y-2">
-            {ROLES.map(({ role, label, required }) => {
+            {ROLES.map(({ role, label, required, help, testId }) => {
               const options = table.columns;
               return (
                 <div key={role} className="flex items-center gap-3">
@@ -181,7 +199,7 @@ function Columns({ table, canMap, onDone }: { table: SegmentTable; canMap: boole
                     {canMap ? (
                       <select
                         aria-label={label}
-                        data-testid={`segments-role-${role}`}
+                        data-testid={testId ?? `segments-role-${role}`}
                         value={roles[role] ?? ""}
                         onChange={(e) => setRoles({ ...roles, [role]: e.target.value || undefined })}
                         className="h-11 w-full rounded-md border border-input bg-background px-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-fine:h-9 pointer-fine:text-sm"
@@ -196,11 +214,49 @@ function Columns({ table, canMap, onDone }: { table: SegmentTable; canMap: boole
                     ) : (
                       <span className="text-base pointer-fine:text-sm">{roles[role] || "None"}</span>
                     )}
+                    {help && <span className="mt-0.5 block text-xs text-muted-foreground">{help}</span>}
                   </dd>
                 </div>
               );
             })}
           </dl>
+          <div data-testid="map-users" className="space-y-2 border-t border-border pt-3">
+            <h3 className="text-sm font-medium">Users</h3>
+            {[
+              { key: "table", label: "Table", testId: "map-users-table", list: tables.map((t) => `${t.database}.${t.table}`), none: "None" },
+              { key: "user", label: "User id", testId: "map-users-user", list: usersColumns.map((c) => c.name), none: "Choose" },
+              { key: "plan", label: "Plan", testId: "map-users-plan", list: usersColumns.map((c) => c.name), none: "None" },
+            ].map(({ key, label, testId, list, none }) => {
+              const value = (users as Record<string, string | undefined>)[key] ?? "";
+              return (
+                <div key={key} className="flex items-center gap-3">
+                  <span className="w-24 shrink-0 text-sm text-muted-foreground">{label}</span>
+                  <div className="min-w-0 flex-1">
+                    {canMap ? (
+                      <select
+                        aria-label={`Users ${label}`}
+                        data-testid={testId}
+                        value={value}
+                        disabled={key !== "table" && !users.table}
+                        onChange={(e) => setUsers(key === "table" ? (e.target.value ? { table: e.target.value } : {}) : { ...users, [key]: e.target.value || undefined })}
+                        className="h-11 w-full rounded-md border border-input bg-background px-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-fine:h-9 pointer-fine:text-sm"
+                      >
+                        <option value="">{none}</option>
+                        {value && !list.includes(value) && <option value={value}>{value}</option>}
+                        {list.map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="text-base pointer-fine:text-sm">{value || "None"}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
           {canMap && (
             <p className="text-xs text-muted-foreground">
               Visitor or Session, and Time, are needed. Every key of the Properties reaches the data.
@@ -220,7 +276,7 @@ function Columns({ table, canMap, onDone }: { table: SegmentTable; canMap: boole
             data-testid="segments-columns-save"
             disabled={busy || !roles.time || !(roles.visitor || roles.session)}
             onClick={async () => {
-              if (await run(() => saveSegmentMapping(`${table.database}.${table.table}`, roles))) setSaved(true);
+              if (await run(() => saveSegmentMapping(`${table.database}.${table.table}`, roles, users.table && users.user ? { table: users.table, user: users.user, ...(users.plan ? { plan: users.plan } : {}) } : undefined))) setSaved(true);
             }}
           >
             Save columns

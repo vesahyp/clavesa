@@ -64,6 +64,8 @@ export function StepColumn({
   stale,
   source,
   days,
+  people = false,
+  scope = "visitors",
 }: {
   color: string;
   seg: EventSegment;
@@ -82,6 +84,10 @@ export function StepColumn({
   /** The source and range of the page's query (the sheet's drill asks its own). */
   source: string;
   days: number;
+  /** The source can count people: "Signed in" is offered. */
+  people?: boolean;
+  /** What the page counts. */
+  scope?: "visitors" | "people";
 }) {
   // The row open for editing, "when" for the scope, "sheet" for Add a step.
   const [open, setOpen] = useState<number | "when" | "sheet" | null>(null);
@@ -116,7 +122,7 @@ export function StepColumn({
       <ol data-testid="segment-steps" className={cn("transition-opacity", stale && "opacity-60")}>
         <Row
           testId="segment-step-all"
-          label="All visitors"
+          label={scope === "people" ? "All people" : "All visitors"}
           n={total}
           of={total}
           barColor="var(--muted-foreground)"
@@ -288,6 +294,8 @@ export function StepColumn({
         stale={stale}
         source={source}
         days={days}
+        people={people}
+        scope={scope}
         onAdd={(s, edit) => {
           onChange(s);
           const at = edit ? stepRows(s).findIndex((r) => r.cond === edit.cond && r.step === edit.step) : -1;

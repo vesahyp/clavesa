@@ -13,8 +13,8 @@ import { useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
-import { KINDS, kindAvailable, newCondition } from "@/components/segments/ConditionSentence";
-import { candidateLabel } from "@/components/segments/describe";
+import { KINDS, kindAvailable, kindLabel, newCondition } from "@/components/segments/ConditionSentence";
+import { candidateLabel, whoWord } from "@/components/segments/describe";
 import { addStep, isOrdered, MAX_SEQ_STEPS, sequenceIndex } from "@/components/segments/steps";
 import { Button } from "@/components/ui/button";
 import { useEventQuery, type EventCandidate, type EventCondition, type EventQueryResponse, type EventSegment, type SeqStep } from "@/lib/queries";
@@ -33,6 +33,8 @@ export function AddStepSheet({
   onAdd,
   source,
   days,
+  people = false,
+  scope = "visitors",
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -47,12 +49,16 @@ export function AddStepSheet({
   /** The source and range of the page's query, for the drill's own query. */
   source: string;
   days: number;
+  /** The source can count people: "Signed in" is offered. */
+  people?: boolean;
+  /** What the page counts. */
+  scope?: "visitors" | "people";
 }) {
   // The event drilled into, and the property tab open in it.
   const [drill, setDrill] = useState<string | null>(null);
   const [tab, setTab] = useState("");
   const [search, setSearch] = useState("");
-  const vq = useEventQuery(open && drill ? { v: 2, source, days, segments: [seg], values: { name: drill } } : null);
+  const vq = useEventQuery(open && drill ? { v: 2, source, days, ...(scope === "people" ? { scope } : {}), segments: [seg], values: { name: drill } } : null);
   const vals = drill && vq.data?.segments[0]?.values?.name === drill ? vq.data.segments[0].values : undefined;
   const hasProps = (name: string | undefined) =>
     Boolean(name && Object.keys(choices?.events.find((e) => e.value === name)?.props ?? {}).length);
@@ -104,7 +110,7 @@ export function AddStepSheet({
           <div className="flex items-baseline justify-between gap-3 px-4 pb-2">
             <DialogPrimitive.Title className="text-base font-semibold">{stepping ? `Add step ${stepNo}` : "Add a step"}</DialogPrimitive.Title>
             <span data-testid="segment-add-sheet-of" className="text-sm text-muted-foreground">
-              {size === undefined ? "" : anyOf ? "visitors with it" : `keeps of ${count(size)}`}
+              {size === undefined ? "" : anyOf ? `${whoWord(scope === "people")} with it` : `keeps of ${count(size)}`}
             </span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4">
@@ -126,7 +132,7 @@ export function AddStepSheet({
                 onPick={add}
               />
             ) : list.length === 0 ? (
-              <p className="py-3 text-sm text-muted-foreground">{stale || size === undefined ? "Counting…" : "Nothing else these visitors did."}</p>
+              <p className="py-3 text-sm text-muted-foreground">{stale || size === undefined ? "Counting…" : `Nothing else these ${whoWord(scope === "people")} did.`}</p>
             ) : (
               <ul data-testid="segment-candidates" className={cn("transition-opacity", stale && "opacity-60")}>
                 {list.map((c, i) => {
@@ -178,9 +184,9 @@ export function AddStepSheet({
             )}
             {!drill && <p className="mt-4 text-sm text-muted-foreground">Or choose by kind</p>}
             <div data-testid="segment-kinds" className={cn("mt-2 grid grid-cols-2 gap-2", drill && "hidden")}>
-              {KINDS.filter((k) => kindAvailable(k.kind, choices)).map((k) => (
+              {KINDS.filter((k) => kindAvailable(k.kind, choices, people)).map((k) => (
                 <Button key={k.kind} variant="secondary" className="min-h-11 justify-start pointer-fine:min-h-9" onClick={() => addKind(k.kind)}>
-                  {k.label}
+                  {kindLabel(k, choices)}
                 </Button>
               ))}
             </div>

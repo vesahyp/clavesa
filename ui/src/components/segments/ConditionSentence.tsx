@@ -19,15 +19,22 @@ export const KINDS: { kind: Exclude<EventCondition["kind"], "sequence">; label: 
   { kind: "pages", label: "Read pages" },
   { kind: "event", label: "Did an event" },
   { kind: "attr", label: "Device, country or language" },
+  { kind: "signed_in", label: "Signed in" },
 ];
+
+/** The label of a kind: the attr kind adds "plan" when the data has plans. */
+export function kindLabel(k: { kind: EventCondition["kind"]; label: string }, c: Choices | undefined): string {
+  return k.kind === "attr" && (c?.plans.length ?? 0) > 0 ? "Device, country, language or plan" : k.label;
+}
 
 const COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20];
 
 /** Whether the data has a value for a kind: a kind without one is not offered. */
-export function kindAvailable(kind: EventCondition["kind"], c: Choices | undefined): boolean {
+export function kindAvailable(kind: EventCondition["kind"], c: Choices | undefined, people = false): boolean {
   if (!c) return false;
+  if (kind === "signed_in") return people;
   if (kind === "event") return c.events.length > 0;
-  if (kind === "attr") return c.devices.length > 0 || c.countries.length > 0 || c.languages.length > 0;
+  if (kind === "attr") return c.devices.length > 0 || c.countries.length > 0 || c.languages.length > 0 || c.plans.length > 0;
   return true;
 }
 
@@ -40,6 +47,8 @@ export function newCondition(kind: Exclude<EventCondition["kind"], "sequence">, 
       return { kind, n: 3, pattern: "" };
     case "event":
       return { kind, n: 1, name: c?.events[0]?.value ?? "" };
+    case "signed_in":
+      return { kind };
     case "attr":
       if (!c?.devices.length && c?.countries.length) return { kind, field: "country", values: [c.countries[0].value] };
       if (!c?.devices.length && c?.languages.length) return { kind, field: "language", values: [c.languages[0].value] };
@@ -48,11 +57,11 @@ export function newCondition(kind: Exclude<EventCondition["kind"], "sequence">, 
 }
 
 /** The label of each built-in visitor property. */
-export const ATTR_LABEL: Record<AttrField, string> = { device: "Device", country: "Country", language: "Browser language" };
+export const ATTR_LABEL: Record<AttrField, string> = { device: "Device", country: "Country", language: "Browser language", plan: "Plan" };
 
 /** The values the data has for a built-in visitor property. */
 function attrList(c: Choices, f: AttrField): EventChoice[] {
-  return f === "country" ? c.countries : f === "language" ? c.languages : c.devices;
+  return f === "country" ? c.countries : f === "language" ? c.languages : f === "plan" ? c.plans : c.devices;
 }
 
 /** Events as the pill lists them: the 20 most used, then the rest A to Z. */
@@ -107,7 +116,7 @@ export function ConditionSentence({
   onChange: (c: EventCondition) => void;
   onRemove: () => void;
 }) {
-  const c = choices ?? { sources: [], pages: [], events: [], countries: [], devices: [], languages: [] };
+  const c = choices ?? { sources: [], pages: [], events: [], countries: [], devices: [], languages: [], plans: [] };
   let body: React.ReactNode = null;
 
   if (cond.kind === "came_from") {
@@ -181,6 +190,35 @@ export function ConditionSentence({
         <SplitBy value={cond.split} keys={ev?.props ?? {}} onChange={(split) => onChange({ ...cond, split })} />
       </>
     );
+  } else if (cond.kind === "signed_in") {
+    const times = cond.n ?? 1;
+    body = (
+      <span data-testid="condition-signed-in" className="contents">
+        <button
+          type="button"
+          data-testid="signed-in-not"
+          aria-pressed={Boolean(cond.not)}
+          aria-label="Signed in or not signed in: tap to switch"
+          onClick={() => onChange({ ...cond, not: cond.not ? undefined : true, n: undefined })}
+          className="h-10 rounded-full border border-primary/50 bg-primary/10 px-3 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-fine:h-8 pointer-fine:text-sm"
+        >
+          {cond.not ? "Not signed in" : "Signed in"}
+        </button>
+        {!cond.not && (
+          <>
+            <span>at least</span>
+            <Pill label="Times" value={String(times)} onChange={(x) => onChange({ ...cond, n: Number(x) })}>
+              {COUNTS.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </Pill>
+            <span>{times === 1 ? "time" : "times"}</span>
+          </>
+        )}
+      </span>
+    );
   } else if (cond.kind === "attr") {
     const field = cond.field ?? "device";
     const list = attrList(c, field);
@@ -188,7 +226,7 @@ export function ConditionSentence({
     body = (
       <>
         <Pill
-          label="Device, country or language"
+          label="Device, country, language or plan"
           value={field}
           onChange={(x) => {
             const f = x as AttrField;
@@ -199,6 +237,7 @@ export function ConditionSentence({
           {(c.devices.length > 0 || field === "device") && <option value="device">Device</option>}
           {(c.countries.length > 0 || field === "country") && <option value="country">Country</option>}
           {(c.languages.length > 0 || field === "language") && <option value="language">Browser language</option>}
+          {(c.plans.length > 0 || field === "plan") && <option value="plan">Plan</option>}
         </Pill>
         <span>is</span>
         <Pill label={ATTR_LABEL[field]} value={v} onChange={(x) => onChange({ ...cond, values: [x] })}>

@@ -36,8 +36,11 @@ clavesa segments
 
 ## Subcommands
 
+- [clavesa segments count](clavesa_segments_count.md) — Count a segment of an event source (the Segments page's size)
 - [clavesa segments delete](clavesa_segments_delete.md) — Delete a saved segment
+- [clavesa segments event-sources](clavesa_segments_event-sources.md) — List the event sources of the Segments page, and whether each counts people
 - [clavesa segments list](clavesa_segments_list.md) — List the saved segments of a dashboard
+- [clavesa segments map](clavesa_segments_map.md) — Choose a table's columns for the Segments page (visitor, time, person, users...)
 - [clavesa segments query](clavesa_segments_query.md) — Count the sessions and visitors of segments
 - [clavesa segments save](clavesa_segments_save.md) — Save a segment by name (replaces one of the same name)
 - [clavesa segments sources](clavesa_segments_sources.md) — List the dashboards that have a segment source

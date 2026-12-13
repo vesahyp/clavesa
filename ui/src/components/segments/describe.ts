@@ -104,7 +104,11 @@ export function conditionPhrase(c: EventCondition): string {
     case "event": {
       return `did ${c.name || "an event"}${n > 1 ? ` at least ${n} times` : ""}${wherePhrase(filtersOf(c))}`;
     }
+    case "signed_in":
+      if (c.not) return "did not sign in";
+      return n > 1 ? `signed in at least ${n} times` : "signed in";
     case "attr":
+      if (c.field === "plan") return `have plan ${v}`;
       if (c.field === "language") return `browse in ${v}`;
       return c.field === "country" ? `visited from ${v}` : `visited on ${v}`;
   }
@@ -126,18 +130,25 @@ export function conditionChip(c: EventCondition): string {
       return `${c.name || "An event"}${filtersOf(c)
         .map((f) => ` ${filterPhrase(f)}`)
         .join("")}${n > 1 ? ` ${n}+ times` : ""}`;
+    case "signed_in":
+      if (c.not) return "Not signed in";
+      return n > 1 ? `Signed in ${n}+ times` : "Signed in";
     case "attr":
-      return `${c.field === "country" ? "Country" : c.field === "language" ? "Language" : "Device"} ${v}`;
+      return `${c.field === "country" ? "Country" : c.field === "language" ? "Language" : c.field === "plan" ? "Plan" : "Device"} ${v}`;
   }
   return "";
 }
 
+/** The word for what the page counts: "visitors", or "people" in scope people. */
+export const whoWord = (people: boolean) => (people ? "people" : "visitors");
+
 /** The segment as a noun phrase: "Visitors who came from Google and …". */
-export function segmentSentence(s: EventSegment): string {
-  if (s.conditions.length === 0) return "All visitors";
+export function segmentSentence(s: EventSegment, people = false): string {
+  const who = people ? "People" : "Visitors";
+  if (s.conditions.length === 0) return `All ${who.toLowerCase()}`;
   const join = s.match === "any" ? " or " : " and ";
   const when = withinOf(s.within).phrase;
-  return `Visitors who ${s.conditions.map(conditionPhrase).join(join)}${when ? ` ${when}` : ""}`;
+  return `${who} who ${s.conditions.map(conditionPhrase).join(join)}${when ? ` ${when}` : ""}`;
 }
 
 /** A candidate of the Add a step sheet, as a sentence. */

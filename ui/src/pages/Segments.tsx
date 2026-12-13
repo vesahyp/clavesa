@@ -20,7 +20,7 @@ import { DataChoice } from "@/components/segments/DataChoice";
 import { SegmentChart } from "@/components/segments/SegmentChart";
 import { ConditionChips } from "@/components/segments/ConditionChips";
 import { StepColumn } from "@/components/segments/StepColumn";
-import { segmentSentence } from "@/components/segments/describe";
+import { segmentSentence, whoWord } from "@/components/segments/describe";
 import { SERIES_PALETTE } from "@/components/dashboards/chartKit";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -88,10 +88,14 @@ export function Segments() {
   // The saved segment last opened or saved: Save offers its name again.
   const [opened, setOpened] = useState("");
   const [choosing, setChoosing] = useState(false);
+  // What the page counts: visitors, or people when the source can.
+  const [pick, setPick] = useState<"visitors" | "people">("visitors");
+  const scope = source?.people ? pick : "visitors";
+  const people = scope === "people";
 
   // The server counts the days back from the newest day of the data.
   const bodyNow: EventQueryBody | null = source
-    ? { v: 2, source: source.slug, days, next: true, segments: compare ? [a, b] : [a] }
+    ? { v: 2, source: source.slug, days, ...(people ? { scope } : {}), next: true, segments: compare ? [a, b] : [a] }
     : null;
   const key = useDebounced(bodyNow ? JSON.stringify(bodyNow) : "", 250);
   const body = useMemo(() => (key ? (JSON.parse(key) as EventQueryBody) : null), [key]);
@@ -139,6 +143,26 @@ export function Segments() {
               </option>
             ))}
           </select>
+          {source.people && (
+            <div data-testid="segments-scope" role="radiogroup" aria-label="Count" className="flex rounded-full border border-border p-0.5">
+              {(["visitors", "people"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  role="radio"
+                  aria-checked={scope === s}
+                  data-testid={`segments-scope-${s}`}
+                  onClick={() => setPick(s)}
+                  className={cn(
+                    "h-8 rounded-full px-3 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-fine:text-sm",
+                    scope === s ? "bg-primary text-primary-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {s === "people" ? "People" : "Visitors"}
+                </button>
+              ))}
+            </div>
+          )}
           {data?.truncated && data.range.min && (
             <span data-testid="segments-truncated">Data from {data.range.min}</span>
           )}
@@ -158,11 +182,12 @@ export function Segments() {
               setA(EMPTY);
               setB(EMPTY);
               setOpened("");
+              setPick("visitors");
             }}
           />
         )}
 
-        <Summary data={data} compare={compare} a={a} b={b} stale={q.isPlaceholderData} />
+        <Summary data={data} compare={compare} a={a} b={b} stale={q.isPlaceholderData} people={people} />
 
         {compare && (
           <h2 className="text-sm font-semibold" style={{ color: COLOR_A }}>
@@ -182,11 +207,13 @@ export function Segments() {
           stale={q.isPlaceholderData}
           source={source.slug}
           days={days}
+          people={source.people}
+          scope={scope}
         />
 
         {a.conditions.length > 0 && (
           <div>
-            <SaveRow source={source.slug} seg={a} name={opened} onSaved={setOpened} />
+            <SaveRow source={source.slug} seg={a} scope={scope} name={opened} onSaved={setOpened} />
           </div>
         )}
 
@@ -198,13 +225,14 @@ export function Segments() {
           days={days}
           withAll={withAll}
           onWithAll={setWithAll}
+          people={people}
         />
         {q.isError && <ErrorLine text={q.error instanceof Error ? q.error.message : String(q.error)} />}
         {data?.segments[0]?.top && (
           <Breakdown
             top={data.segments[0].top}
             color={COLOR_A}
-            label={compare ? "Segment A: what its visitors did" : a.conditions.length > 0 ? "What these visitors did" : "What all visitors did"}
+            label={compare ? `Segment A: what its ${whoWord(people)} did` : a.conditions.length > 0 ? `What these ${whoWord(people)} did` : `What all ${whoWord(people)} did`}
           />
         )}
 
@@ -224,7 +252,7 @@ export function Segments() {
         </label>
 
         {compare && (
-          <ConditionChips label="B" color={COLOR_B} seg={b} onChange={setB} choices={choices} sessions={source.sessions} testId="segment-b" />
+          <ConditionChips label="B" color={COLOR_B} seg={b} onChange={setB} choices={choices} sessions={source.sessions} people={source.people} testId="segment-b" />
         )}
 
         <SavedList
@@ -232,6 +260,7 @@ export function Segments() {
           current={opened}
           onOpen={(x) => {
             setA(x.segment);
+            if (source.people) setPick(x.scope === "people" ? "people" : "visitors");
             setOpened(x.name);
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
@@ -261,12 +290,14 @@ function Summary({
   a,
   b,
   stale,
+  people,
 }: {
   data: ReturnType<typeof useEventQuery>["data"];
   compare: boolean;
   a: EventSegment;
   b: EventSegment;
   stale: boolean;
+  people: boolean;
 }) {
   return (
     <div
@@ -280,11 +311,11 @@ function Summary({
         <Skeleton className="h-12 w-full" />
       ) : compare && data.segments[1] ? (
         <div className="space-y-1">
-          <Line label="A" color={COLOR_A} seg={a} n={data.segments[0]?.visitors ?? 0} total={data.total.visitors} testId="segments-size-a" />
-          <Line label="B" color={COLOR_B} seg={b} n={data.segments[1].visitors} total={data.total.visitors} testId="segments-size-b" />
+          <Line label="A" color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? 0} total={data.total.visitors} testId="segments-size-a" />
+          <Line label="B" color={COLOR_B} seg={b} people={people} n={data.segments[1].visitors} total={data.total.visitors} testId="segments-size-b" />
         </div>
       ) : (
-        <Line color={COLOR_A} seg={a} n={data.segments[0]?.visitors ?? data.total.visitors} total={data.total.visitors} testId="segments-size-a" />
+        <Line color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? data.total.visitors} total={data.total.visitors} testId="segments-size-a" />
       )}
     </div>
   );
@@ -297,6 +328,7 @@ function Line({
   n,
   total,
   testId,
+  people,
 }: {
   label?: string;
   color: string;
@@ -304,6 +336,7 @@ function Line({
   n: number;
   total: number;
   testId: string;
+  people: boolean;
 }) {
   const narrowed = seg.conditions.length > 0;
   return (
@@ -313,7 +346,7 @@ function Line({
           {label}
         </span>
       )}
-      <span data-testid={`${testId}-text`}>{segmentSentence(seg)}:</span>{" "}
+      <span data-testid={`${testId}-text`}>{segmentSentence(seg, people)}:</span>{" "}
       <span data-testid={`${testId}-n`} className="text-xl font-semibold tabular-nums" style={{ color: narrowed ? color : undefined }}>
         {count(n)}
       </span>
@@ -335,6 +368,7 @@ function ChartCard({
   days,
   withAll,
   onWithAll,
+  people,
 }: {
   data: ReturnType<typeof useEventQuery>["data"];
   compare: boolean;
@@ -343,6 +377,7 @@ function ChartCard({
   days: number;
   withAll: boolean;
   onWithAll: (v: boolean) => void;
+  people: boolean;
 }) {
   const notes = useChartNotes();
   const [note, setNote] = useState<ChartNote | null>(null);
@@ -366,6 +401,7 @@ function ChartCard({
         colorReturning={COLOR_A_RETURNING}
         notes={notes.data?.notes ?? []}
         activeNote={note?.id}
+        people={people}
         onNote={setNote}
         onDay={setPickedDay}
       />
@@ -379,12 +415,12 @@ function ChartCard({
             onChange={(e) => onWithAll(e.target.checked)}
             className="h-5 w-5 accent-[var(--primary)]"
           />
-          Compare with all visitors
+          Compare with all {whoWord(people)}
         </label>
       )}
       {!compare && (
         <p data-testid="segments-new-note" className="mt-1 text-xs text-muted-foreground">
-          New: first seen in the {days === 1 ? "day" : `last ${days} days`}. Visitors from before that count as new.
+          New: first seen in the {days === 1 ? "day" : `last ${days} days`}. {people ? "People" : "Visitors"} from before that count as new.
         </p>
       )}
       <div className="mt-2">
@@ -409,9 +445,11 @@ function SaveRow({
   seg,
   name,
   onSaved,
+  scope,
 }: {
   source: string;
   seg: EventSegment;
+  scope: "visitors" | "people";
   name: string;
   onSaved: (name: string) => void;
 }) {
@@ -427,7 +465,7 @@ function SaveRow({
     setBusy(true);
     setErr("");
     try {
-      const list = await saveEventSegment(source, n, seg);
+      const list = await saveEventSegment(source, n, seg, scope);
       qc.setQueryData(savedEventSegmentsKey(source), list);
       onSaved(n);
       setOpen(false);
@@ -494,7 +532,7 @@ function SavedList({
 }: {
   source: string;
   current: string;
-  onOpen: (x: { name: string; segment: EventSegment }) => void;
+  onOpen: (x: { name: string; segment: EventSegment; scope?: string }) => void;
   onDeleted: (name: string) => void;
 }) {
   const qc = useQueryClient();

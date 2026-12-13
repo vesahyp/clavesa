@@ -17,7 +17,8 @@ const short = (d: string) => day(d).toLocaleDateString("en-US", { month: "short"
 const long = (d: string) =>
   day(d).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 const count = (n: number) => n.toLocaleString("en-US");
-const visitors = (n: number) => `${count(n)} ${n === 1 ? "visitor" : "visitors"}`;
+const visitors = (n: number, people: boolean) =>
+  `${count(n)} ${people ? (n === 1 ? "person" : "people") : n === 1 ? "visitor" : "visitors"}`;
 
 /** A round maximum for the y axis whose half is round too. */
 function niceMax(v: number): number {
@@ -38,6 +39,7 @@ export function SegmentChart({
   onNote,
   onDay,
   activeNote,
+  people = false,
 }: {
   a: EventSize;
   b?: EventSize;
@@ -52,6 +54,8 @@ export function SegmentChart({
   /** The day last tapped or dragged to; stays set after the pointer leaves. */
   onDay?: (day: string) => void;
   activeNote?: string;
+  /** Scope people: the numbers count people. */
+  people?: boolean;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [w, setW] = useState(340);
@@ -98,11 +102,11 @@ export function SegmentChart({
             <span className="font-medium">{long(h.day)}</span>
             {b ? (
               <span className="text-muted-foreground">
-                {" "}· A {visitors(h.visitors)} · B {visitors(b.daily[hover!]?.visitors ?? 0)}
+                {" "}· A {visitors(h.visitors, people)} · B {visitors(b.daily[hover!]?.visitors ?? 0, people)}
               </span>
             ) : (
               <span className="text-muted-foreground">
-                {" "}· {visitors(h.visitors)} · {count(h.new ?? 0)} new, {count(h.visitors - (h.new ?? 0))} returning
+                {" "}· {visitors(h.visitors, people)} · {count(h.new ?? 0)} new, {count(h.visitors - (h.new ?? 0))} returning
                 {all && ` · all ${count(all.daily[hover!]?.visitors ?? 0)}`}
               </span>
             )}
@@ -116,7 +120,7 @@ export function SegmentChart({
           width={w}
           height={H}
           role="img"
-          aria-label={`Visitors per day, ${short(days[0]?.day ?? "")} to ${short(days[n - 1]?.day ?? "")}`}
+          aria-label={`${people ? "People" : "Visitors"} per day, ${short(days[0]?.day ?? "")} to ${short(days[n - 1]?.day ?? "")}`}
           className="block"
           onPointerDown={(e) => pick(e.clientX)}
           onPointerMove={(e) => pick(e.clientX)}
@@ -220,7 +224,7 @@ export function SegmentChart({
             {all && (
               <span className="flex items-center gap-1.5">
                 <span className="inline-block h-0.5 w-3 rounded-full bg-muted-foreground" aria-hidden />
-                All visitors
+                {people ? "All people" : "All visitors"}
               </span>
             )}
           </>

@@ -45,9 +45,11 @@ type ChartNoteRequest struct {
 // SegmentMappingRequest is the body of POST /segments/mapping (ADR-038
 // point 1): the column mapping of a table, or its removal.
 type SegmentMappingRequest struct {
-	Table  string               `json:"table"`
-	Roles  service.SegmentRoles `json:"roles"`
-	Delete bool                 `json:"delete,omitempty"`
+	Table string               `json:"table"`
+	Roles service.SegmentRoles `json:"roles"`
+	// Users: the app's user store for the people scope (ADR-041).
+	Users  *service.SegmentUsers `json:"users,omitempty"`
+	Delete bool                  `json:"delete,omitempty"`
 }
 
 // SegmentsHandler serves the segment builder's routes.
@@ -153,7 +155,7 @@ func (h *SegmentsHandler) mapping(w http.ResponseWriter, r *http.Request) {
 	if !httputil.RequireFields(w, map[string]string{"table": req.Table}) {
 		return
 	}
-	out, err := h.svc.SaveSegmentMapping(r.Context(), service.SegmentMapping{Table: req.Table, Roles: req.Roles}, req.Delete)
+	out, err := h.svc.SaveSegmentMapping(r.Context(), service.SegmentMapping{Table: req.Table, Roles: req.Roles, Users: req.Users}, req.Delete)
 	if err != nil {
 		writeSegmentError(w, err)
 		return

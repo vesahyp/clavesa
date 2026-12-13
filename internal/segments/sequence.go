@@ -268,6 +268,8 @@ func (ds *EventDataset) steps(ctx context.Context, units []*unit, seg EventSegme
 // own conditions.
 func condKey(c EventCondition) string {
 	switch c.Kind {
+	case "signed_in":
+		return "signed_in\x00" + strconv.Itoa(atLeast(c.N))
 	case "came_from", "attr":
 		v := ""
 		if len(c.Values) == 1 {
@@ -352,8 +354,13 @@ func (ds *EventDataset) next(ctx context.Context, units, members []*unit, seg Ev
 	}
 	for _, u := range pool {
 		pages := 0
-		if !ordered {
+		if !ordered && len(u.evs) > 0 {
 			addCond(EventCondition{Kind: "came_from", Values: []string{u.source}}, u.visitor)
+		}
+		if !ordered {
+			if p := ds.planOf(u); p != "" {
+				addCond(EventCondition{Kind: "attr", Field: PlanField, Values: []string{p}}, u.visitor)
+			}
 		}
 		for _, i := range u.evs {
 			e := &ds.events[i]
@@ -377,6 +384,11 @@ func (ds *EventDataset) next(ctx context.Context, units, members []*unit, seg Ev
 				continue
 			}
 			if e.E == "session_start" || e.E == "pageview" || e.E == "" {
+				continue
+			}
+			if e.E == AuthEvent && !ordered {
+				// The sign-in is offered as Signed in, not as an event.
+				addCond(EventCondition{Kind: "signed_in"}, u.visitor)
 				continue
 			}
 			if len(e.Props) > 0 {

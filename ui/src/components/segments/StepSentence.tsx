@@ -22,7 +22,7 @@ export function StepSentence({
   onChange: (s: SeqStep) => void;
   onRemove: () => void;
 }) {
-  const c = choices ?? { sources: [], pages: [], events: [], countries: [], devices: [], languages: [] };
+  const c = choices ?? { sources: [], pages: [], events: [], countries: [], devices: [], languages: [], plans: [] };
   const pat = step.pattern ?? "";
   const name = step.name ?? "";
   return (

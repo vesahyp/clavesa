@@ -160,6 +160,8 @@ func FuzzCloudSegmentSQL(f *testing.F) {
 			{Kind: "event", Name: v, N: n, Props: props},
 			{Kind: "event", Name: "pageview", Split: v},
 			{Kind: "visits", N: n},
+			{Kind: "signed_in", N: n},
+			{Kind: "attr", Field: "plan", Values: []string{v}},
 			{Kind: "sequence", Window: v, Steps: []segments.SeqStep{{Kind: "pages", Pattern: v}, {Kind: "event", Name: v, Props: props[:1]}}},
 		}
 		for _, c := range leaves {
@@ -170,6 +172,8 @@ func FuzzCloudSegmentSQL(f *testing.F) {
 				_, _ = s.QueryEventSegments(context.Background(), v, req)
 				_, _ = s.QueryEventSegments(context.Background(), "fact-events-heineli-fi", req)
 				req.Start, req.Scope, req.Segments[0].Match, req.Segments[0].Within = "", "", "", ""
+				_, _ = s.QueryEventSegments(context.Background(), "fact-events-heineli-fi", req)
+				req.Scope = "people" // ADR-041
 				_, _ = s.QueryEventSegments(context.Background(), "fact-events-heineli-fi", req)
 			}
 		}

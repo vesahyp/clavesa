@@ -247,6 +247,10 @@ segment-language-check: build ## ADR-040 end to end: real chromium sends beacons
 	cd ui && npx playwright install chromium
 	node ui/scripts/segment-language-check.mjs
 
+known-users-check: build ## ADR-041 end to end: a local test site signs in against a real Cognito test pool in the smoke-cloud account (clavesa-known-users-check, made on first use), three browsers (iPhone 16 guest then A, desktop A, shared A then B) send beacons, written as CloudFront logs to s3://$(or $(BUCKET),smoke2-clavesa)/known-users-check/<run>/; a temp workspace builds the cloudfront-web-analytics recipe with Known users; asserts person_id, dim_identity, people 4, paid and not signed in 1 (CLI, API, Segments page) → .shots/known-users/ (AWS_PROFILE=personal, KEEP=1)
+	cd ui && npx playwright install chromium
+	node ui/scripts/known-users-check.mjs
+
 ui-chart-motion: build ## Dashboard chart motion on an iPhone 16: first draw, a pie slice and bar_line series off and on, a period change, each sampled per frame (must move), and one step under prefers-reduced-motion; records .shots/motion/<DASHBOARD>-phone.webm (+ .mp4 with ffmpeg) and frames/ (WS_DIR, WS_NAME, DASHBOARD=heineli, PERIOD="Last 7 days", BASE_URL, AWS_PROFILE=webbaa for web-traffic)
 	cd ui && npx playwright install chromium
 	node ui/scripts/chart-motion.mjs

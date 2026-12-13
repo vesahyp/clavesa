@@ -1106,25 +1106,29 @@ recipe_s3_bulk_ingest() {
 
 # seed_cloudfront_logs <bucket> — write a deterministic synthetic CloudFront
 # standard-log fixture into s3://<bucket>/cloudfront/ as gzipped TSV: two log
-# objects, each led by the #Version/#Fields header lines, carrying 10 /t.gif
-# beacon hits (4 sessions, 3 visitors, 2 referred) plus one non-beacon request
-# to prove the /t.gif stem filter. The cs-uri-query field is DOUBLE URL-encoded
+# objects, each led by the #Version/#Fields header lines, carrying 16 /t.gif
+# beacon hits (6 sessions, 5 visitors, 2 referred) plus one non-beacon request
+# to prove the /t.gif stem filter. Six hits are signed in (aid, the Known
+# users section): u1 signs in as A in s4 after a guest visit in s1, u4 signs
+# in as A, u5 signs in as A and then as B. The hits are dated yesterday, so
+# the segment extract (the last 90 days) reads them. The cs-uri-query field is DOUBLE URL-encoded
 # exactly like a real log (tracker layer + CloudFront layer) so the recipe's
 # parse_qs+unquote decode is exercised for real. For cloudfront-web-analytics.
 seed_cloudfront_logs() {
   local bucket="$1"
-  banner "seed s3://$bucket/cloudfront/ (2 gzipped TSV log objects, 10 beacon hits)"
+  banner "seed s3://$bucket/cloudfront/ (2 gzipped TSV log objects, 16 beacon hits) + users/"
   python3 - "$MOTO_HOST_ENDPOINT" "$bucket" <<'PY' || die "cloudfront log seed failed"
-import gzip, io, sys
+import gzip, io, json, sys, time
 from urllib.parse import urlencode, quote
 import boto3
 
 ep, bucket = sys.argv[1], sys.argv[2]
 s3 = boto3.client("s3", endpoint_url=ep)
 
-# (sid, uid, event, path, ref) — ref "" = direct (no ref param emitted).
-# Event names match what web-tracker/tracker.js actually emits (session_start,
-# view, …); each event carries the page path in `p`.
+# (sid, uid, event, path, ref[, aid]) — ref "" = direct (no ref param
+# emitted); aid is the signed-in user (setAuthId). Event names match what
+# web-tracker/tracker.js actually emits (session_start, view, auth, …); each
+# event carries the page path in `p`.
 rows = [
     ("s1", "u1", "session_start", "/",        "https://news.example.com"),
     ("s1", "u1", "view",          "/docs",    ""),
@@ -1136,14 +1140,28 @@ rows = [
     ("s4", "u1", "session_start", "/",        ""),
     ("s4", "u1", "view",          "/pricing", ""),
     ("s2", "u2", "view",          "/pricing", ""),
+    ("s4", "u1", "auth",          "/app",     "", "user-a"),
+    ("s5", "u4", "session_start", "/app",     "", "user-a"),
+    ("s5", "u4", "auth",          "/app",     "", "user-a"),
+    ("s6", "u5", "session_start", "/",        ""),
+    ("s6", "u5", "auth",          "/app",     "", "user-a"),
+    ("s6", "u5", "auth",          "/app",     "", "user-b"),
 ]
-# Expected (asserted by the recipe): 10 events, 4 sessions, 3 visitors,
-# 2 referred sessions, path '/' = 4.
+# Expected (asserted by the recipe): 16 events, 6 sessions, 5 visitors,
+# 2 referred sessions, path '/' = 5. Known users: 5 persons (user-a, user-b,
+# u2, u3, u5); user-a has 3 browsers; u1's guest hits (s1, and s4's hits
+# with no aid) are user-a's; u5's session_start stays anonymous (u5 has
+# two users); dim_identity 4 rows.
 
-def cf_query(sid, uid, event, path, ref):
-    params = {"e": event, "uid": uid, "sid": sid, "p": path, "t": "1717243200000"}
+# Yesterday at noon UTC, in ms: inside the extract's 90 days, one day.
+T_MS = str((int(time.time()) // 86400 - 1) * 86400 * 1000 + 12 * 3600 * 1000)
+
+def cf_query(sid, uid, event, path, ref, aid=""):
+    params = {"e": event, "uid": uid, "sid": sid, "p": path, "t": T_MS}
     if ref:
         params["ref"] = ref
+    if aid:
+        params["aid"] = aid
     inner = urlencode(params)        # tracker layer (URLSearchParams-style)
     return quote(inner, safe="=&")   # CloudFront layer: re-encode, keep = and &
 
@@ -1172,7 +1190,17 @@ s3.put_object(Bucket=bucket, Key="cloudfront/E.2026-06-01-12.aaaa.gz",
               Body=gzip_object(rows[:6], True))
 s3.put_object(Bucket=bucket, Key="cloudfront/E.2026-06-01-13.bbbb.gz",
               Body=gzip_object(rows[6:], False))
-print("  put 2 gzip log objects (10 beacon hits + 1 non-beacon line)")
+print("  put 2 gzip log objects (16 beacon hits + 1 non-beacon line)")
+# The app's user store (Known users): user-a and user-c paid, user-b free.
+# user-c has no events at all.
+users = [
+    {"user_id": "user-a", "plan": "paid", "plan_since": "2026-11-02"},
+    {"user_id": "user-b", "plan": "free", "plan_since": "2026-10-01"},
+    {"user_id": "user-c", "plan": "paid", "plan_since": "2026-09-15"},
+]
+s3.put_object(Bucket=bucket, Key="users/users.jsonl",
+              Body="".join(json.dumps(u) + "\n" for u in users).encode())
+print("  put users/users.jsonl (3 users)")
 PY
   local n
   n="$(python3 - "$MOTO_HOST_ENDPOINT" "$bucket" <<'PY'
@@ -1266,6 +1294,10 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         F.col("q")["e"].alias("event"),
         F.col("q")["sid"].alias("session_id"),
         F.col("q")["uid"].alias("visitor_id"),
+        # aid: the signed-in user's own id, set by the site with
+        # __clvtracker.setAuthId(id) (an app user id such as the Cognito sub,
+        # never an email). NULL on anonymous hits.
+        F.expr("nullif(q['aid'], '')").alias("user_id"),
         F.col("q")["p"].alias("path"),
         F.col("q")["ref"].alias("referrer"),
         # The beacon carries its own millisecond timestamp (t); TRY_CAST so a
@@ -1273,6 +1305,29 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         F.expr("timestamp_millis(TRY_CAST(q['t'] AS BIGINT))").alias("event_ts"),
         F.expr("to_date(timestamp_millis(TRY_CAST(q['t'] AS BIGINT)))").alias("day"),
     ).where(F.col("event").isNotNull() & (F.col("event") != ""))
+
+    # person_id: one person per signed-in user on every browser. A hit with
+    # a user_id is that user's. A hit with none belongs to the user of its
+    # session when the session has exactly one, else to the user of its
+    # browser when the browser has exactly one (in the past or the future).
+    # A shared browser (two or more users) keeps its anonymous hits apart:
+    # their person is the browser id, as for a visitor who never signs in.
+    known = events.where(F.col("user_id").isNotNull())
+    by_session = known.groupBy("session_id").agg(
+        F.countDistinct("user_id").alias("_ns"), F.max("user_id").alias("_us"))
+    by_browser = known.groupBy("visitor_id").agg(
+        F.countDistinct("user_id").alias("_nb"), F.max("user_id").alias("_ub"))
+    events = (
+        events.join(by_session, "session_id", "left")
+        .join(by_browser, "visitor_id", "left")
+        .withColumn("person_id", F.coalesce(
+            F.col("user_id"),
+            F.when(F.col("_ns") == 1, F.col("_us")),
+            F.when(F.col("_nb") == 1, F.col("_ub")),
+            F.col("visitor_id"),
+        ))
+        .drop("_ns", "_us", "_nb", "_ub")
+    )
 
     return {"default": events}
 PY
@@ -1295,6 +1350,24 @@ PY
       GROUP BY day
       ORDER BY day" || die "node edit daily failed"
     clv node connect analytics --from events --to daily --input events || die "connect events->daily failed"
+
+    # Known users: dim_identity and dim_user.
+    clv node add analytics --type transform --name dim_identity || die "node add dim_identity failed"
+    clv node edit analytics dim_identity --set "sql=
+      SELECT visitor_id AS uid, user_id,
+             MIN(event_ts) AS first_seen, MAX(event_ts) AS last_seen
+      FROM events
+      WHERE user_id IS NOT NULL
+      GROUP BY visitor_id, user_id" || die "node edit dim_identity failed"
+    clv node connect analytics --from events --to dim_identity --input events || die "connect events->dim_identity failed"
+
+    clv source register users --from "s3://$BUCKET/users/" --format json || die "source register users failed"
+    clv node add analytics --type transform --name dim_user || die "node add dim_user failed"
+    clv node edit analytics dim_user --set "sql=
+      SELECT CAST(user_id AS STRING) AS user_id, CAST(plan AS STRING) AS plan,
+             CAST(plan_since AS DATE) AS plan_since
+      FROM users" || die "node edit dim_user failed"
+    clv source attach analytics users --to dim_user --as users || die "source attach users failed"
   else
     pass "analytics pipeline already built"
   fi
@@ -1303,19 +1376,63 @@ PY
 
   # events: one row per /t.gif beacon hit — headers + the non-beacon line dropped.
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events" \
-    10 "events row count (10 beacon hits; /t.gif filter applied)"
-  # double-decode worked: 4 hits landed on path '/'.
+    16 "events row count (16 beacon hits; /t.gif filter applied)"
+  # double-decode worked: 5 hits landed on path '/'.
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE path = '/'" \
-    4 "events on path '/' (double URL-decode worked)"
+    5 "events on path '/' (double URL-decode worked)"
   # daily rollup scalars.
   assert_count "SELECT sessions FROM clavesa_cookbook__analytics.daily" \
-    4 "daily distinct sessions"
+    6 "daily distinct sessions"
   assert_count "SELECT visitors FROM clavesa_cookbook__analytics.daily" \
-    3 "daily distinct visitors"
+    5 "daily distinct visitors"
   assert_count "SELECT events FROM clavesa_cookbook__analytics.daily" \
-    10 "daily total events"
+    16 "daily total events"
   assert_count "SELECT referred_sessions FROM clavesa_cookbook__analytics.daily" \
     2 "daily referred sessions"
+
+  # Known users: the identity rule.
+  assert_count "SELECT COUNT(DISTINCT person_id) FROM clavesa_cookbook__analytics.events" \
+    5 "persons (user-a, user-b and the anonymous u2, u3, u5)"
+  assert_count "SELECT COUNT(DISTINCT visitor_id) FROM clavesa_cookbook__analytics.events WHERE person_id = 'user-a'" \
+    3 "browsers of user-a (u1, u4, u5)"
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE visitor_id = 'u1' AND person_id = 'user-a' AND user_id IS NULL" \
+    5 "u1's hits with no aid that are user-a's (guest s1 and s4)"
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE visitor_id = 'u5' AND person_id = 'u5'" \
+    1 "u5's hit with no aid stays anonymous (two users on the browser)"
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.dim_identity" \
+    4 "dim_identity rows (u1/a, u4/a, u5/a, u5/b)"
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.dim_user WHERE plan = 'paid'" \
+    2 "dim_user paid users (user-a, user-c)"
+
+  # Segments over people (Known users, step 4).
+  python3 - "$WS/clavesa.json" <<'PY' || die "clavesa.json segments block failed"
+import json, sys
+p = sys.argv[1]
+m = json.load(open(p))
+m.setdefault("segments", {})
+json.dump(m, open(p, "w"), indent=2)
+PY
+  clv segments map clavesa_cookbook__analytics.events \
+    --visitor visitor_id --session session_id --time event_ts \
+    --page path --event event --person person_id \
+    --users-table clavesa_cookbook__analytics.dim_user \
+    --users-user user_id --users-plan plan || die "segments map events failed"
+  local seg out total quiet
+  seg='{"conditions":[{"kind":"attr","field":"plan","values":["paid"]},{"kind":"signed_in","not":true}]}'
+  out="$(clv segments count --source map-events --scope people --days 30 --segment "$seg" --json 2>"$WORK/seg.err")" \
+    || die "segments count failed: $(head -c 400 "$WORK/seg.err")"
+  total="$(jq -r '.total.visitors' <<<"$out")"
+  quiet="$(jq -r '.segments[0].visitors' <<<"$out")"
+  if [[ "$total" == "6" ]]; then
+    pass "people in 30 days = 6 (user-a, user-b, user-c with no events, u2, u3, u5)"
+  else
+    fail "people in 30 days: expected 6, got '$total'"
+  fi
+  if [[ "$quiet" == "1" ]]; then
+    pass "paid and not signed in for 30 days = 1 (user-c)"
+  else
+    fail "paid and not signed in for 30 days: expected 1, got '$quiet'"
+  fi
 }
 
 # build_daily — the merge-cdf base table daily_revenue (January, keyed on

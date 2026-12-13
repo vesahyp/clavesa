@@ -38,7 +38,8 @@ Examples:
   clavesa segments delete heineli "Mobile"`,
 		RunE: requireSubcommand(),
 	}
-	cmd.AddCommand(newSegmentsSourcesCmd(), newSegmentsQueryCmd(), newSegmentsListCmd(), newSegmentsSaveCmd(), newSegmentsDeleteCmd())
+	cmd.AddCommand(newSegmentsSourcesCmd(), newSegmentsQueryCmd(), newSegmentsListCmd(), newSegmentsSaveCmd(), newSegmentsDeleteCmd(),
+		newSegmentsMapCmd(), newSegmentsEventSourcesCmd(), newSegmentsCountCmd())
 	return cmd
 }
 

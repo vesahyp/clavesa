@@ -6,8 +6,9 @@ This is the ingestion core of the analytics that runs on clavesa.dev itself (see
 
 ## What you'll end up with
 
-- An `events` Delta table — one typed row per beacon hit (event, session, visitor, path, referrer, timestamp).
+- An `events` Delta table — one typed row per beacon hit (event, session, visitor, signed-in user, person, path, referrer, timestamp).
 - A `daily` rollup table — sessions, visitors, events, and referred sessions per day.
+- Optional, for a site with sign-in: `dim_identity` (which browser was seen with which user) and `dim_user` (your app's users and their plan), so a paying customer is one person on all devices and "paid, but not signed in for 30 days" is a segment ([Known users](#known-users)).
 - Both readable from Athena, the Catalog, or `clavesa query`, refreshable on a schedule (see [scheduled-rollup](scheduled-rollup.md)).
 
 ## Collect the data
@@ -111,6 +112,10 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         F.col("q")["e"].alias("event"),
         F.col("q")["sid"].alias("session_id"),
         F.col("q")["uid"].alias("visitor_id"),
+        # aid: the signed-in user's own id, set by the site with
+        # __clvtracker.setAuthId(id) (an app user id such as the Cognito sub,
+        # never an email). NULL on anonymous hits.
+        F.expr("nullif(q['aid'], '')").alias("user_id"),
         F.col("q")["p"].alias("path"),
         F.col("q")["ref"].alias("referrer"),
         # The beacon carries its own millisecond timestamp (t); TRY_CAST so a
@@ -118,6 +123,29 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         F.expr("timestamp_millis(TRY_CAST(q['t'] AS BIGINT))").alias("event_ts"),
         F.expr("to_date(timestamp_millis(TRY_CAST(q['t'] AS BIGINT)))").alias("day"),
     ).where(F.col("event").isNotNull() & (F.col("event") != ""))
+
+    # person_id: one person per signed-in user on every browser. A hit with
+    # a user_id is that user's. A hit with none belongs to the user of its
+    # session when the session has exactly one, else to the user of its
+    # browser when the browser has exactly one (in the past or the future).
+    # A shared browser (two or more users) keeps its anonymous hits apart:
+    # their person is the browser id, as for a visitor who never signs in.
+    known = events.where(F.col("user_id").isNotNull())
+    by_session = known.groupBy("session_id").agg(
+        F.countDistinct("user_id").alias("_ns"), F.max("user_id").alias("_us"))
+    by_browser = known.groupBy("visitor_id").agg(
+        F.countDistinct("user_id").alias("_nb"), F.max("user_id").alias("_ub"))
+    events = (
+        events.join(by_session, "session_id", "left")
+        .join(by_browser, "visitor_id", "left")
+        .withColumn("person_id", F.coalesce(
+            F.col("user_id"),
+            F.when(F.col("_ns") == 1, F.col("_us")),
+            F.when(F.col("_nb") == 1, F.col("_ub")),
+            F.col("visitor_id"),
+        ))
+        .drop("_ns", "_us", "_nb", "_ub")
+    )
 
     return {"default": events}
 ```
@@ -177,6 +205,66 @@ bin/clavesa query "SELECT referrer, COUNT(*) AS hits
 ```
 
 Counts are your own traffic, so there are no fixed numbers to match here — the [verify gate](../../scripts/verify-cookbook.sh) asserts exact counts against a synthetic log fixture instead.
+
+## Known users
+
+A site with sign-in can link its signed-in users to their browsers. Then one user on a phone and a laptop counts as one person, and a segment can use the app's own facts about its users, such as the plan.
+
+**1. Tell the tracker who signed in.** Pass your app's own user id (for example the Cognito `sub`), never an email address or a name. The id is kept in memory only, so call it on each authed app load as well as at sign-in, and clear it at sign-out:
+
+```js
+window.__clvtracker?.setAuthId(user.sub);   // signed in (each authed app load)
+window.__clvtracker?.setAuthId(null);       // signed out, before the session is removed
+```
+
+Every beacon after that carries `aid`, and each call with an id sends one `auth` event: the Segments page's **Signed in**.
+
+**2. The pipeline already keeps it.** `parse_beacon.py` above keeps `aid` as `user_id` and gives every row a `person_id`: the user where it is known, else the browser. A hit with no `aid` belongs to its session's user, else to its browser's user when the browser has only one user. A browser with two or more users (a shared computer) keeps its anonymous hits apart. Add the table of which browser was seen with which user:
+
+```bash
+bin/clavesa node add analytics --type transform --name dim_identity
+bin/clavesa node edit analytics dim_identity --set "sql=
+  SELECT visitor_id AS uid, user_id,
+         MIN(event_ts) AS first_seen, MAX(event_ts) AS last_seen
+  FROM events
+  WHERE user_id IS NOT NULL
+  GROUP BY visitor_id, user_id"
+bin/clavesa node connect analytics --from events --to dim_identity --input events
+```
+
+**3. Your app's users.** Export one JSON line per user from your user store (`user_id`, `plan`, `plan_since`), for example nightly before the pipeline runs, to a prefix of your own bucket, and read it as an ordinary source:
+
+```bash
+# users.jsonl: {"user_id": "8f1c...", "plan": "paid", "plan_since": "2026-11-02"}
+bin/clavesa source register users --from s3://your-bucket/users/ --format json
+
+bin/clavesa node add analytics --type transform --name dim_user
+bin/clavesa node edit analytics dim_user --set "sql=
+  SELECT CAST(user_id AS STRING) AS user_id, CAST(plan AS STRING) AS plan,
+         CAST(plan_since AS DATE) AS plan_since
+  FROM users"
+bin/clavesa source attach analytics users --to dim_user --as users
+bin/clavesa pipeline run analytics
+```
+
+**4. Segments over people.** Turn segments on with `"segments": {}` in the workspace's `clavesa.json`, then map the events table with its person column and the user store (or do the same in **Segments > Choose a table**):
+
+```bash
+bin/clavesa segments map clavesa_<workspace>__analytics.events \
+  --visitor visitor_id --session session_id --time event_ts \
+  --page path --event event --person person_id \
+  --users-table clavesa_<workspace>__analytics.dim_user \
+  --users-user user_id --users-plan plan
+```
+
+On the Segments page (`bin/clavesa ui`, **Segments**) the switch **Visitors | People** now offers People. In People every user of `dim_user` is a person, also one with no visits in the range, so **Plan is paid** and **Not signed in** over the last 30 days finds the paying customers who went quiet. From the CLI:
+
+```bash
+bin/clavesa segments count --source map-events --scope people --days 30 \
+  --segment '{"conditions":[{"kind":"attr","field":"plan","values":["paid"]},{"kind":"signed_in","not":true}]}'
+```
+
+Logging out clears the id, so the visits after it are not linked; the visits before it stay linked.
 
 ## Going further
 

@@ -36,22 +36,39 @@ type SegmentRoles struct {
 	// string or a URL query string. Every key reaches the extract
 	// (ADR-039).
 	Properties string `json:"properties,omitempty"`
+	// Person: the person the event belongs to (ADR-041), the pipeline's
+	// person_id: the signed-in user where known, else the browser id.
+	// Keyed like the visitor. Turns on the people scope.
+	Person string `json:"person,omitempty"`
+}
+
+// SegmentUsers names the app's own user store (ADR-041): a table with
+// one row per user, its user id (the same id the site passes to
+// setAuthId) and its plan. In the people scope every user of it is a
+// person, also one with no events in the range.
+type SegmentUsers struct {
+	// Table is "<database>.<table>".
+	Table string `json:"table"`
+	User  string `json:"user"`
+	Plan  string `json:"plan,omitempty"`
 }
 
 func (r SegmentRoles) list() []struct{ role, col string } {
 	return []struct{ role, col string }{
 		{"visitor", r.Visitor}, {"session", r.Session}, {"time", r.Time},
 		{"page", r.Page}, {"referrer", r.Referrer}, {"event", r.Event},
-		{"properties", r.Properties},
+		{"properties", r.Properties}, {"person", r.Person},
 	}
 }
 
 // SegmentMapping is the mapping of one table.
 type SegmentMapping struct {
 	// Table is "<database>.<table>".
-	Table   string       `json:"table"`
-	Roles   SegmentRoles `json:"roles"`
-	SavedAt string       `json:"saved_at,omitempty"`
+	Table string       `json:"table"`
+	Roles SegmentRoles `json:"roles"`
+	// Users: the app's user store for the people scope (ADR-041), or nil.
+	Users   *SegmentUsers `json:"users,omitempty"`
+	SavedAt string        `json:"saved_at,omitempty"`
 }
 
 // SegmentMappings is the stored document: every mapping of the workspace.
@@ -97,8 +114,11 @@ type SegmentTable struct {
 	Note    string          `json:"note,omitempty"`
 	Columns []SegmentColumn `json:"columns"`
 	// Suggest: the roles clavesa guesses from the column names and types.
-	Suggest SegmentRoles    `json:"suggest"`
-	Mapping *SegmentMapping `json:"mapping,omitempty"`
+	Suggest SegmentRoles `json:"suggest"`
+	// SuggestUsers: a user store of the same database that the guess
+	// found (a dim_user table with a user id column), or nil (ADR-041).
+	SuggestUsers *SegmentUsers   `json:"suggest_users,omitempty"`
+	Mapping      *SegmentMapping `json:"mapping,omitempty"`
 	// Sources are the event sources this table gives now (slugs of GET
 	// /segments/sources). A mapped table has none until the Mac has
 	// built its extract.
@@ -275,7 +295,7 @@ func isTimeType(t string) bool {
 // roleFits reports whether a column of type t can take role.
 func roleFits(role, t string) bool {
 	switch role {
-	case "visitor", "session":
+	case "visitor", "session", "person":
 		return isIDType(t)
 	case "time":
 		return isTimeType(t)
@@ -324,7 +344,36 @@ func suggestRoles(cols []SegmentColumn) SegmentRoles {
 		Event:    pick("event", "event_type", "event_name", "event", "e"),
 		Properties: pickIf(func(t string) bool { b := baseType(t); return b == "map" || b == "struct" },
 			"props", "properties", "event_properties", "params", "q"),
+		Person: pickIf(func(t string) bool { return roleFits("person", t) }, "person_id", "person"),
 	}
+}
+
+// userTableNames are the names a user store is guessed by (ADR-041).
+var userTableNames = []string{"dim_user", "dim_users", "users"}
+
+// suggestUsers finds a user store in database db: a table named like
+// one, with a user id column, and a plan column when it has one.
+func suggestUsers(cat []catalogEntry, db string) *SegmentUsers {
+	for _, n := range userTableNames {
+		for _, t := range cat {
+			if t.Database != db || !strings.EqualFold(t.Name, n) {
+				continue
+			}
+			u := &SegmentUsers{Table: t.Database + "." + t.Name}
+			for _, c := range t.Columns {
+				switch strings.ToLower(c.Name) {
+				case "user_id":
+					u.User = c.Name
+				case "plan":
+					u.Plan = c.Name
+				}
+			}
+			if u.User != "" {
+				return u
+			}
+		}
+	}
+	return nil
 }
 
 // SegmentTables lists the workspace's tables for the data choice.
@@ -363,6 +412,7 @@ func (s *Service) SegmentTables(ctx context.Context) (*SegmentTablesResult, erro
 		st.Status, st.Reason = tableStatus(t)
 		if st.Status == TableMap {
 			st.Note = guessNote(st.Suggest)
+			st.SuggestUsers = suggestUsers(cat, t.Database)
 		}
 		if st.Status == TableMap && st.Mapping != nil {
 			st.Status = TableMapped
@@ -448,6 +498,65 @@ func validateMapping(m SegmentMapping, t catalogEntry) error {
 	return nil
 }
 
+// validateUsers checks a user store against the catalog: a table of the
+// workspace (no system table), its columns present and safely named.
+func (s *Service) validateUsers(u *SegmentUsers, cat []catalogEntry) error {
+	if u == nil {
+		return nil
+	}
+	var t *catalogEntry
+	for i := range cat {
+		if cat[i].Database+"."+cat[i].Name == u.Table && !s.systemDatabase(cat[i].Database) {
+			t = &cat[i]
+		}
+	}
+	if t == nil {
+		return fmt.Errorf("users: %s is not a table of the workspace", u.Table)
+	}
+	if !safeName.MatchString(t.Database) || !safeName.MatchString(t.Name) {
+		return fmt.Errorf("users: %s has characters other than letters, digits and _", u.Table)
+	}
+	if u.User == "" {
+		return errors.New("users: choose the user id column")
+	}
+	cols := map[string]bool{}
+	for _, c := range t.Columns {
+		cols[c.Name] = true
+	}
+	for role, col := range map[string]string{"user": u.User, "plan": u.Plan} {
+		if col == "" {
+			continue
+		}
+		if !safeName.MatchString(col) {
+			return fmt.Errorf("users: %s column %q cannot be used (only letters, digits and _)", role, col)
+		}
+		if !cols[col] {
+			return fmt.Errorf("users: %s has no column %q", u.Table, col)
+		}
+	}
+	return nil
+}
+
+// usersExtractSQL is the fixed SQL of a user store: its user id and plan,
+// every identifier a checked name. "" when a name is not safe.
+func usersExtractSQL(u SegmentUsers) string {
+	db, table, ok := strings.Cut(u.Table, ".")
+	if !ok || !safeName.MatchString(db) || !safeName.MatchString(table) || !safeName.MatchString(u.User) {
+		return ""
+	}
+	plan := "CAST(NULL AS STRING)"
+	if u.Plan != "" {
+		if !safeName.MatchString(u.Plan) {
+			return ""
+		}
+		plan = "CAST(" + u.Plan + " AS STRING)"
+	}
+	return "SELECT CAST(" + u.User + " AS STRING) AS u, " + plan + " AS plan\n" +
+		"FROM " + db + "." + table + "\n" +
+		"WHERE " + u.User + " IS NOT NULL\n" +
+		fmt.Sprintf("LIMIT %d", EventExtractRows+1)
+}
+
 func (s *Service) readMappings(ctx context.Context) ([]SegmentMapping, string, error) {
 	data, version, err := s.segmentStore().Get(ctx, MappingsKey)
 	if errors.Is(err, os.ErrNotExist) {
@@ -500,6 +609,9 @@ func (s *Service) SaveSegmentMapping(ctx context.Context, m SegmentMapping, del 
 			return nil, &segmentRequestError{m.Table + " cannot make segments: " + reason}
 		}
 		if err := validateMapping(m, *found); err != nil {
+			return nil, &segmentRequestError{err.Error()}
+		}
+		if err := s.validateUsers(m.Users, cat); err != nil {
 			return nil, &segmentRequestError{err.Error()}
 		}
 		m.SavedAt = time.Now().UTC().Format(time.RFC3339)
@@ -637,7 +749,8 @@ func mappedExtractSQL(database, table string, r SegmentRoles, propsType string) 
 	since := fmt.Sprintf("current_timestamp() - INTERVAL %d DAYS", EventExtractDays)
 	return "SELECT '' AS d, " + v + " AS v, " + sess + " AS s,\n" +
 		"  CAST(unix_timestamp(" + ts + ") AS BIGINT) AS t, " + e + " AS e, " + str(r.Page) + " AS p,\n" +
-		"  " + str(r.Referrer) + " AS h, CAST(NULL AS STRING) AS c, CAST(NULL AS STRING) AS dv, " + q + " AS q\n" +
+		"  " + str(r.Referrer) + " AS h, CAST(NULL AS STRING) AS c, CAST(NULL AS STRING) AS dv, " + q + " AS q,\n" +
+		"  CAST(NULL AS STRING) AS l, " + str(r.Person) + " AS pn\n" +
 		"FROM " + database + "." + table + "\n" +
 		"WHERE " + ts + " >= " + since + " AND " + idCol + " IS NOT NULL" + noise + "\n" +
 		"ORDER BY t DESC\n" + fmt.Sprintf("LIMIT %d", EventExtractRows+1)
@@ -652,8 +765,15 @@ func mappedRow(key []byte, r []string) []string {
 		return nil
 	}
 	raw := propsJSON(r[9])
-	q := eventProps(raw, r[1], r[2])
-	return []string{"", keyed(key, r[1]), keyed(key, r[2]), r[3], r[4], refPath(r[5]), refHost(r[6]), "", "", q, browserLang("", raw)}
+	q := eventProps(raw, r[1], r[2], colAt(r, 11))
+	// The person (ADR-041), keyed with the same key as the visitor, so
+	// that a user's keyed id is the same on every browser and in the user
+	// store. "" when it is the visitor itself: the anonymous rows.
+	pn := ""
+	if p := colAt(r, 11); p != "" && p != r[1] {
+		pn = keyed(key, p)
+	}
+	return []string{"", keyed(key, r[1]), keyed(key, r[2]), r[3], r[4], refPath(r[5]), refHost(r[6]), "", "", q, browserLang("", raw), pn}
 }
 
 // propsJSON is a Properties value as a JSON object: a JSON object stays

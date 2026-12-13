@@ -4,9 +4,12 @@ package segments
 // a Ready table (fact_events, events_typed): one row per tracker beacon,
 // with the visitor and session ids already keyed (HMAC) by the Mac. A
 // segment is a flat list of conditions, all or any, each of them one of
-// five kinds: came_from, pages, event, attr, sequence. Every condition is
-// evaluated over a visitor's events in the range (scope "visitors"), or
-// over one session's (scope "sessions"). Nothing here becomes SQL.
+// six kinds: came_from, pages, event, attr, sequence, signed_in. Every
+// condition is evaluated over a visitor's events in the range (scope
+// "visitors"), over one session's (scope "sessions"), or over a person's
+// (scope "people": a signed-in user on all browsers, plus the users of
+// the app's own user store with no events in the range). Nothing here
+// becomes SQL.
 
 import (
 	"context"
@@ -42,7 +45,22 @@ type Event struct {
 	Device  string            // mobile, desktop, tablet, or ""
 	Lang    string            // browser language ("fi-FI", "en"), or "" (ADR-040)
 	Props   map[string]string // the event's properties (ADR-039)
+	// Pn is the person (keyed): the signed-in user the event belongs to,
+	// "" when it is anonymous, then the person is the visitor (ADR-041).
+	Pn string
 }
+
+// Person is the person of e: its user, else its visitor.
+func (e *Event) Person() string {
+	if e.Pn != "" {
+		return e.Pn
+	}
+	return e.V
+}
+
+// AuthEvent is the tracker's sign-in event: setAuthId sends one on each
+// authed app load (web-tracker README), so "signed in" is "had one".
+const AuthEvent = "auth"
 
 // PageEvents are the event names that count as a page read.
 var PageEvents = []string{"pageview", "session_start"}
@@ -54,7 +72,8 @@ var PageEvents = []string{"pageview", "session_start"}
 //	event      name, n: at least n times; props: "where" filters
 //	           (PropFilter, all must pass); prop + values: the single
 //	           "is one of" filter of segments saved before props
-//	attr       field: "device", "country" or "language"; values
+//	attr       field: "device", "country", "language" or "plan"; values
+//	signed_in  n: at least n sign-ins (auth events) (ADR-041)
 //	sequence   steps: 2 or 3 steps in this order; window: "", 1h, 1d, 7d,
 //	           30d from the first step to the last; scope: "" (the
 //	           visitor's events) or "session" (all steps in one session)
@@ -122,6 +141,9 @@ type EventRequest struct {
 	Values *ValuesFor `json:"values,omitempty"`
 }
 
+// Scopes are the units a request can count.
+var Scopes = []string{"visitors", "sessions", "people"}
+
 // EventSize is the size of all units, or of one segment.
 type EventSize struct {
 	Visitors int    `json:"visitors"`
@@ -174,6 +196,9 @@ type EventChoices struct {
 	Countries []EventChoice `json:"countries"`
 	Devices   []EventChoice `json:"devices"`
 	Languages []EventChoice `json:"languages"`
+	// Plans: people per plan, from the app's user store (ADR-041); empty
+	// for a source with no users.
+	Plans []EventChoice `json:"plans"`
 }
 
 // EventResult answers an EventRequest.
@@ -193,6 +218,36 @@ type EventDataset struct {
 	pvSess map[string]bool // sessions with a pageview event
 	domain string
 	loc    *time.Location
+	// users: the app's own users (keyed id -> plan), ADR-041. In scope
+	// people every one of them is a unit, events or not.
+	users map[string]string
+}
+
+// SetUsers gives the dataset the app's users: keyed user id -> plan.
+func (ds *EventDataset) SetUsers(users map[string]string) { ds.users = users }
+
+// HasPlans reports whether a user of the store has a plan.
+func (ds *EventDataset) HasPlans() bool {
+	for _, p := range ds.users {
+		if p != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPeople reports whether the dataset knows signed-in users: an event
+// with a person, or a user store.
+func (ds *EventDataset) HasPeople() bool {
+	if len(ds.users) > 0 {
+		return true
+	}
+	for i := range ds.events {
+		if ds.events[i].Pn != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // NewEventDataset sorts the events and notes the range of the data.
@@ -235,8 +290,8 @@ func ValidateEventRequest(req EventRequest) error {
 	if req.Days < 0 || req.Days > MaxEventDays {
 		return fmt.Errorf("days must be 0 to %d", MaxEventDays)
 	}
-	if req.Scope != "" && req.Scope != "visitors" && req.Scope != "sessions" {
-		return fmt.Errorf("scope %q: use visitors or sessions", req.Scope)
+	if req.Scope != "" && !contains(Scopes, req.Scope) {
+		return fmt.Errorf("scope %q: use visitors, sessions or people", req.Scope)
 	}
 	if req.Values != nil && len(req.Values.Name) > MaxValueLen {
 		return fmt.Errorf("a value is longer than %d characters", MaxValueLen)
@@ -313,9 +368,10 @@ func (c EventCondition) validate() error {
 		}
 	case "sequence":
 		return c.validateSequence()
+	case "signed_in":
 	case "attr":
-		if !IsAttrField(c.Field) {
-			return fmt.Errorf("attr field %q: use device, country or language", c.Field)
+		if !IsAttrField(c.Field) && c.Field != PlanField {
+			return fmt.Errorf("attr field %q: use device, country, language or plan", c.Field)
 		}
 		if len(c.Values) == 0 {
 			return fmt.Errorf("attr needs a value")
@@ -329,6 +385,10 @@ func (c EventCondition) validate() error {
 // AttrFields are the built-in visitor properties an attr condition can
 // name: what the pipeline gives every row, with no site code.
 var AttrFields = []string{"device", "country", "language"}
+
+// PlanField is the attr field of a person's plan, from the app's user
+// store (dim_user, ADR-041), not from the events.
+const PlanField = "plan"
 
 // IsAttrField reports whether f is one of AttrFields.
 func IsAttrField(f string) bool { return contains(AttrFields, f) }
@@ -408,24 +468,28 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 
 	units := map[string]*unit{}
 	var order []*unit
-	// firstDay: the day each visitor is first seen in the range. A visitor
-	// is new on that day and returning on any later one.
+	// firstDay: the day each visitor (each person, in scope people) is
+	// first seen in the range: new on that day, returning on any later one.
 	firstDay := map[string]string{}
 	for i, e := range ds.events {
 		d := ds.dayOf(e.T)
 		if d < start || d > end {
 			continue
 		}
-		if _, ok := firstDay[e.V]; !ok {
-			firstDay[e.V] = d
+		who := e.V
+		if scope == "people" {
+			who = e.Person()
 		}
-		key := e.V
+		if _, ok := firstDay[who]; !ok {
+			firstDay[who] = d
+		}
+		key := who
 		if scope == "sessions" {
 			key = e.S
 		}
 		u := units[key]
 		if u == nil {
-			u = &unit{key: key, visitor: e.V, sessions: map[string]bool{}, days: map[string]bool{}}
+			u = &unit{key: key, visitor: who, sessions: map[string]bool{}, days: map[string]bool{}}
 			units[key] = u
 			order = append(order, u)
 		}
@@ -440,6 +504,23 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 			u.source = src
 		}
 		u.sessions[e.S] = true
+	}
+	if scope == "people" {
+		// Every user of the app's user store is a person, also one with no
+		// events in the range: "paid, not signed in for 30 days" is about
+		// exactly those (ADR-041).
+		ids := make([]string, 0, len(ds.users))
+		for id := range ds.users {
+			if units[id] == nil {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			u := &unit{key: id, visitor: id, sessions: map[string]bool{}, days: map[string]bool{}}
+			units[id] = u
+			order = append(order, u)
+		}
 	}
 
 	res := &EventResult{
@@ -697,7 +778,20 @@ func (ds *EventDataset) test(u *unit, c EventCondition) bool {
 		return false
 	case "sequence":
 		return len(c.Steps) > 0 && ds.seqReached(u.evs, c.Steps, windowSeconds(c.Window), c.Scope == "session") >= len(c.Steps)
+	case "signed_in":
+		need, have := atLeast(c.N), 0
+		for _, i := range u.evs {
+			if ds.events[i].E == AuthEvent {
+				if have++; have >= need {
+					return true
+				}
+			}
+		}
+		return false
 	case "attr":
+		if c.Field == PlanField {
+			return contains(c.Values, ds.planOf(u))
+		}
 		for _, i := range u.evs {
 			if contains(c.Values, ds.events[i].Attr(c.Field)) {
 				return true
@@ -706,6 +800,24 @@ func (ds *EventDataset) test(u *unit, c EventCondition) bool {
 		return false
 	}
 	return false
+}
+
+// planOf is the plan of u's person in the app's user store, "" for none.
+// In scope people u.visitor is the person; otherwise it is the plan of
+// the first event's user that has one.
+func (ds *EventDataset) planOf(u *unit) string {
+	if len(ds.users) == 0 {
+		return ""
+	}
+	if p, ok := ds.users[u.visitor]; ok {
+		return p
+	}
+	for _, i := range u.evs {
+		if p, ok := ds.users[ds.events[i].Pn]; ok && ds.events[i].Pn != "" {
+			return p
+		}
+	}
+	return ""
 }
 
 func contains(list []string, v string) bool {
@@ -751,10 +863,11 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 		}
 		t[v][vis] = true
 	}
-	src, pages, evs, ctry, dev, lang := tally{}, tally{}, tally{}, tally{}, tally{}, tally{}
+	src, pages, evs, ctry, dev, lang, plans := tally{}, tally{}, tally{}, tally{}, tally{}, tally{}, tally{}
 	props := map[string]map[string]tally{} // event -> prop -> value
 	for _, u := range us {
 		add(src, u.source, u.visitor)
+		add(plans, ds.planOf(u), u.visitor)
 		for _, i := range u.evs {
 			e := &ds.events[i]
 			if ds.isPage(e) && e.P != "" {
@@ -794,7 +907,7 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 		return out
 	}
 	top := func(t tally) []EventChoice { return topN(t, topEventValues) }
-	c := EventChoices{Sources: top(src), Pages: top(pages), Countries: top(ctry), Devices: top(dev), Languages: top(lang), Events: []EventName{}}
+	c := EventChoices{Sources: top(src), Pages: top(pages), Countries: top(ctry), Devices: top(dev), Languages: top(lang), Plans: top(plans), Events: []EventName{}}
 	for _, ch := range topN(evs, topEventNames) {
 		n := EventName{EventChoice: ch}
 		if p := props[ch.Value]; len(p) > 0 {
@@ -809,9 +922,9 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 }
 
 // EventColumns are the columns an events extract has, in this order.
-// l, the browser language, came last (ADR-040): a row from before it has
-// ten columns and no language.
-var EventColumns = []string{"d", "v", "s", "t", "e", "p", "h", "c", "dv", "q", "l"}
+// l, the browser language, came after q (ADR-040): a row from before it
+// has ten columns and no language. pn, the person (ADR-041), came last.
+var EventColumns = []string{"d", "v", "s", "t", "e", "p", "h", "c", "dv", "q", "l", "pn"}
 
 // MinEventColumns is the length of a row from before the l column.
 const MinEventColumns = 10
@@ -829,6 +942,9 @@ func ParseEventRow(r []string) (Event, string, bool) {
 	e := Event{V: r[1], S: r[2], T: t, E: r[4], P: r[5], Host: r[6], Country: r[7], Device: r[8]}
 	if len(r) > 10 {
 		e.Lang = r[10]
+	}
+	if len(r) > 11 {
+		e.Pn = r[11]
 	}
 	return e, r[0], true
 }

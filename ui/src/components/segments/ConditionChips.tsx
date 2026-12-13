@@ -11,7 +11,7 @@
 import { useState } from "react";
 import { Clock, Plus } from "lucide-react";
 
-import { ConditionSentence, KINDS, kindAvailable, newCondition } from "@/components/segments/ConditionSentence";
+import { ConditionSentence, KINDS, kindAvailable, kindLabel, newCondition } from "@/components/segments/ConditionSentence";
 import { conditionChip, WITHIN, withinOf } from "@/components/segments/describe";
 import { Button } from "@/components/ui/button";
 import type { EventCondition, EventQueryResponse, EventSegment } from "@/lib/queries";
@@ -27,6 +27,7 @@ export function ConditionChips({
   onChange,
   choices,
   sessions = true,
+  people = false,
   testId,
 }: {
   label?: string;
@@ -36,6 +37,8 @@ export function ConditionChips({
   choices: EventQueryResponse["choices"] | undefined;
   /** The source has a session column. */
   sessions?: boolean;
+  /** The source can count people: "Signed in" is offered. */
+  people?: boolean;
   testId: string;
 }) {
   // The condition open for editing, "kinds" while adding, "when" for the scope.
@@ -122,7 +125,7 @@ export function ConditionChips({
 
       {open === "kinds" && (
         <div data-testid="segment-kinds" className="grid grid-cols-2 gap-2">
-          {KINDS.filter((k) => kindAvailable(k.kind, choices)).map((k) => (
+          {KINDS.filter((k) => kindAvailable(k.kind, choices, people)).map((k) => (
             <Button
               key={k.kind}
               variant="secondary"
@@ -132,7 +135,7 @@ export function ConditionChips({
                 setOpen(seg.conditions.length);
               }}
             >
-              {k.label}
+              {kindLabel(k, choices)}
             </Button>
           ))}
         </div>

@@ -90,8 +90,11 @@ Visual ETL for Terraform pipelines
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa runner requirements remove`](clavesa_runner_requirements_remove.md) | Remove a runner requirement |
 | &nbsp;&nbsp;&nbsp;&nbsp;[`clavesa runner requirements show`](clavesa_runner_requirements_show.md) | Show the raw requirements file (exactly what gets installed) |
 | [`clavesa segments`](clavesa_segments.md) | Size segments of a dashboard's sessions, and keep saved segments |
+| &nbsp;&nbsp;[`clavesa segments count`](clavesa_segments_count.md) | Count a segment of an event source (the Segments page's size) |
 | &nbsp;&nbsp;[`clavesa segments delete`](clavesa_segments_delete.md) | Delete a saved segment |
+| &nbsp;&nbsp;[`clavesa segments event-sources`](clavesa_segments_event-sources.md) | List the event sources of the Segments page, and whether each counts people |
 | &nbsp;&nbsp;[`clavesa segments list`](clavesa_segments_list.md) | List the saved segments of a dashboard |
+| &nbsp;&nbsp;[`clavesa segments map`](clavesa_segments_map.md) | Choose a table's columns for the Segments page (visitor, time, person, users...) |
 | &nbsp;&nbsp;[`clavesa segments query`](clavesa_segments_query.md) | Count the sessions and visitors of segments |
 | &nbsp;&nbsp;[`clavesa segments save`](clavesa_segments_save.md) | Save a segment by name (replaces one of the same name) |
 | &nbsp;&nbsp;[`clavesa segments sources`](clavesa_segments_sources.md) | List the dashboards that have a segment source |

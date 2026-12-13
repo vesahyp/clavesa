@@ -75,6 +75,10 @@ const EventSource = z.object({
   table: z.string().optional().default(""),
   /** The source has a session column: "in the same session" is offered. */
   sessions: z.boolean().optional().default(true),
+  /** The source can count people (ADR-041). */
+  people: z.boolean().optional().default(false),
+  /** The source has a user store with a plan column. */
+  plans: z.boolean().optional().default(false),
 });
 export type EventSource = z.infer<typeof EventSource>;
 
@@ -273,7 +277,7 @@ export async function deleteSegment(dashboard: string, name: string): Promise<Sa
 // Event sources (ADR-038)
 // ---------------------------------------------------------------------------
 
-export type EventConditionKind = "came_from" | "pages" | "event" | "attr" | "sequence";
+export type EventConditionKind = "came_from" | "pages" | "event" | "attr" | "sequence" | "signed_in";
 
 /** The operators of a "where" filter on an event's properties (the server's PropOps). */
 export type PropOp = "is" | "is_not" | "contains" | "not_contains" | "starts_with" | "matches" | "set" | "not_set";
@@ -327,7 +331,7 @@ export interface EventCondition {
 export type EventWithin = "session" | "1d" | "7d" | "30d";
 
 /** The built-in visitor properties an attr condition names (ADR-040 adds language). */
-export type AttrField = "device" | "country" | "language";
+export type AttrField = "device" | "country" | "language" | "plan";
 
 export interface EventSegment {
   match: "all" | "any";
@@ -342,7 +346,7 @@ export interface EventQueryBody {
   days?: number;
   start?: string;
   end?: string;
-  scope?: "visitors" | "sessions";
+  scope?: "visitors" | "sessions" | "people";
   /** Ask for the conditions that could be added to the first segment. */
   next?: boolean;
   /** Ask for the values of one event's properties, each counted as the first segment with it. */
@@ -442,6 +446,7 @@ const EventQueryResponse = z.object({
     countries: z.array(Choice).default([]),
     devices: z.array(Choice).default([]),
     languages: z.array(Choice).nullish().transform((v) => v ?? []),
+    plans: z.array(Choice).nullish().transform((v) => v ?? []),
   }),
   truncated: z.boolean().default(false),
   as_of: z.string().optional(),
@@ -479,12 +484,16 @@ const SavedEventSegment = z.object({
 export interface SavedEventSegment {
   name: string;
   segment: EventSegment;
+  /** "people" when the segment was saved counting people. */
+  scope?: string;
   saved_at: string;
 }
 
 const SavedEventResponse = z
   .object({ segments: z.array(SavedEventSegment).nullish().transform((v) => v ?? []) })
-  .transform((r) => r.segments.map((x) => ({ name: x.name, segment: x.segment as unknown as EventSegment, saved_at: x.saved_at })));
+  .transform((r) =>
+    r.segments.map((x) => ({ name: x.name, segment: x.segment as unknown as EventSegment, scope: x.scope, saved_at: x.saved_at })),
+  );
 
 export function savedEventSegmentsKey(source: string) {
   return ["segments", "saved-events", source] as const;
@@ -500,8 +509,13 @@ export function useSavedEventSegments(source: string) {
 }
 
 /** POST /segments/saved with a source — save (replace by name); returns the new list. */
-export function saveEventSegment(source: string, name: string, segment: EventSegment): Promise<SavedEventSegment[]> {
-  return call("/segments/saved", SavedEventResponse, { source, name, segment });
+export function saveEventSegment(
+  source: string,
+  name: string,
+  segment: EventSegment,
+  scope?: "visitors" | "sessions" | "people",
+): Promise<SavedEventSegment[]> {
+  return call("/segments/saved", SavedEventResponse, { source, name, segment, ...(scope === "people" ? { scope } : {}) });
 }
 
 /** POST /segments/saved with a source and delete — returns the new list. */
@@ -521,8 +535,13 @@ const Roles = z.object({
   referrer: z.string().optional(),
   event: z.string().optional(),
   properties: z.string().optional(),
+  person: z.string().optional(),
 });
 export type SegmentRoles = z.infer<typeof Roles>;
+
+/** The app's own user store: a table, its user id column and its plan column. */
+const Users = z.object({ table: z.string(), user: z.string(), plan: z.string().optional() });
+export type SegmentUsers = z.infer<typeof Users>;
 
 const SegmentTable = z.object({
   database: z.string(),
@@ -532,7 +551,8 @@ const SegmentTable = z.object({
   note: z.string().optional().default(""),
   columns: z.array(z.object({ name: z.string(), type: z.string() })).nullish().transform((v) => v ?? []),
   suggest: Roles.default({}),
-  mapping: z.object({ table: z.string(), roles: Roles, saved_at: z.string().optional() }).nullish(),
+  suggest_users: Users.nullish(),
+  mapping: z.object({ table: z.string(), roles: Roles, users: Users.nullish(), saved_at: z.string().optional() }).nullish(),
   sources: z.array(z.string()).nullish().transform((v) => v ?? []),
 });
 export type SegmentTable = z.infer<typeof SegmentTable>;
@@ -556,8 +576,10 @@ export function useSegmentTables(enabled: boolean) {
 }
 
 /** POST /segments/mapping — save the columns of a table (admins). */
-export function saveSegmentMapping(table: string, roles: SegmentRoles): Promise<SegmentTablesResponse> {
-  return call("/segments/mapping", TablesResponse, { table, roles });
+export function saveSegmentMapping(table: string, roles: SegmentRoles,
+  users?: SegmentUsers,
+): Promise<SegmentTablesResponse> {
+  return call("/segments/mapping", TablesResponse, users ? { table, roles, users } : { table, roles });
 }
 
 /** POST /segments/mapping with delete. */
