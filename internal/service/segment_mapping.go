@@ -33,8 +33,8 @@ type SegmentRoles struct {
 	Referrer string `json:"referrer,omitempty"`
 	Event    string `json:"event,omitempty"`
 	// Properties: the event's properties, a map<string,string>, a JSON
-	// string or a URL query string. Only the keys of clavesa.json
-	// segments.props_allow reach the extract.
+	// string or a URL query string. Every key reaches the extract
+	// (ADR-039).
 	Properties string `json:"properties,omitempty"`
 }
 
@@ -646,16 +646,14 @@ func mappedExtractSQL(database, table string, r SegmentRoles, propsType string) 
 // mappedRow is one row of a mapped table (the columns of
 // segments.EventColumns): keyed ids, the page as its path, the referrer
 // as its host. What the columns hold is the admin's choice (Vesa,
-// 2026-12-07). The properties keep only the allowed keys. nil: no row.
-func mappedRow(key []byte, r []string, allow map[string]bool) []string {
-	if len(r) < len(segments.EventColumns) || r[1] == "" || r[2] == "" {
+// 2026-12-07). The properties keep every key but a raw id. nil: no row.
+func mappedRow(key []byte, r []string) []string {
+	if len(r) < segments.MinEventColumns || r[1] == "" || r[2] == "" {
 		return nil
 	}
-	q := ""
-	if len(r) > 9 {
-		q = allowedProps(propsJSON(r[9]), allow)
-	}
-	return []string{"", keyed(key, r[1]), keyed(key, r[2]), r[3], r[4], refPath(r[5]), refHost(r[6]), "", "", q}
+	raw := propsJSON(r[9])
+	q := eventProps(raw, r[1], r[2])
+	return []string{"", keyed(key, r[1]), keyed(key, r[2]), r[3], r[4], refPath(r[5]), refHost(r[6]), "", "", q, browserLang("", raw)}
 }
 
 // propsJSON is a Properties value as a JSON object: a JSON object stays

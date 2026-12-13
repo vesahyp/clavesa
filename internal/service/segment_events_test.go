@@ -1,8 +1,12 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/vesahyp/clavesa/internal/segments"
 )
 
 func TestExtractRules(t *testing.T) {
@@ -25,12 +29,41 @@ func TestExtractRules(t *testing.T) {
 			t.Errorf("pathOnly(%q) = %q, want %q", in, got, want)
 		}
 	}
-	allow := map[string]bool{"carId": true}
-	if got := allowedProps(`{"carId":"15","em":"a@b.fi","n":3}`, allow); got != `{"carId":"15"}` {
-		t.Errorf("allowedProps: %q", got)
+	if got := eventProps(`{"carId":"15","em":"a@b.fi","n":3}`); got != `{"carId":"15","em":"a@b.fi","n":"3"}` {
+		t.Errorf("eventProps: %q (every key, values as strings)", got)
 	}
-	if got := allowedProps(`{"em":"a@b.fi"}`, nil); got != "" {
-		t.Errorf("allowedProps with no allowlist: %q", got)
+	if got := eventProps(`{"v":"` + strings.Repeat("x", segments.MaxValueLen+5) + `"}`); len(got) != len(`{"v":""}`)+segments.MaxValueLen {
+		t.Errorf("eventProps: a long value is not cut: %d", len(got))
+	}
+	if got := eventProps(`{"who":"u1","visit":"s1","v":"fi"}`, "u1", "s1"); got != `{"v":"fi"}` {
+		t.Errorf("eventProps: a raw id passed: %q", got)
+	}
+	if got := eventProps(`{"uid":"other","sid":"other","aid":"cognito-sub","t":1,"e":"lang","p":"/a","v":"fi"}`); got != `{"v":"fi"}` {
+		t.Errorf("eventProps: a dropped key passed: %q", got)
+	}
+	if got := eventProps(`{"ref":"https://www.Google.com/search?q=me"}`); got != `{"ref":"www.google.com"}` {
+		t.Errorf("eventProps: ref is not cut to its host: %q", got)
+	}
+	if got := eventProps(`{"ref":"q=me&x=1"}`); got != "" {
+		t.Errorf("eventProps: a ref with no host passed: %q", got)
+	}
+	many := map[string]string{strings.Repeat("a", segments.MaxValueLen+5): "1"}
+	for i := range maxPropKeys + 10 {
+		many[fmt.Sprintf("k%02d", i)] = "1"
+	}
+	js, _ := json.Marshal(many)
+	var kept map[string]string
+	if err := json.Unmarshal([]byte(eventProps(string(js))), &kept); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != maxPropKeys {
+		t.Errorf("eventProps: %d keys, want %d", len(kept), maxPropKeys)
+	}
+	if _, ok := kept[strings.Repeat("a", segments.MaxValueLen)]; !ok {
+		t.Error("eventProps: a long key is not cut")
+	}
+	if got := eventProps(`not json`); got != "" {
+		t.Errorf("eventProps(not json): %q", got)
 	}
 	k := []byte(strings.Repeat("k", 32))
 	a, b := keyed(k, "visitor-1"), keyed([]byte(strings.Repeat("j", 32)), "visitor-1")

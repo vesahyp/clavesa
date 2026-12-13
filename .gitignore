@@ -37,3 +37,4 @@ __pycache__/
 
 # make .venv-tools: the Python tools of verify-cookbook
 /.venv-tools/
+

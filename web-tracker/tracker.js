@@ -45,6 +45,20 @@
   // for every visit that never signs in, which is most of them.
   var authId = null;
 
+  // navigator.language, read once: "fi-FI", "en-US". A browser can change it
+  // mid-visit, but the next page load reads it again, which is enough.
+  var browserLang = "";
+  var browserLangs = "";
+  try {
+    browserLang = trunc(navigator.language || "", 35);
+    // The full preference list, for session_start only: it is a property of
+    // the browser, not of each hit, and every hit carrying it would add ~20
+    // bytes to every log line for nothing.
+    if (navigator.languages && navigator.languages.length) {
+      browserLangs = trunc([].slice.call(navigator.languages, 0, 5).join(","), 100);
+    }
+  } catch (e) {}
+
   var UID_KEY = "clv_uid";
   var SID_KEY = "clv_sid";
   var DISP_KEY = "clv_disp";
@@ -121,6 +135,11 @@
       // An identity field, so it skips scrub() for the same reason uid and sid
       // do: a scrubber written for digits would mangle it.
       if (authId) params.set("aid", authId);
+      // The browser's language on every hit (ADR-040), so the pipeline has it
+      // as a visitor property beside device and country with no site code.
+      // Tracker-made, like the ids, so it skips scrub(). A site field of the
+      // same name (data.bl) still wins below.
+      if (browserLang) params.set("bl", browserLang);
       if (data) for (var key in data) if (data[key] != null) params.set(key, scrub(data[key]));
 
       var url = config.endpoint + "?" + params.toString();
@@ -240,7 +259,8 @@
       track("session_start", {
         ref: trunc(document.referrer, 100),
         vw: window.innerWidth,
-        vh: window.innerHeight
+        vh: window.innerHeight,
+        bls: browserLangs || null
       });
     }
 

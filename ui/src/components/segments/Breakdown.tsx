@@ -1,6 +1,7 @@
 /**
  * Breakdown — what the visitors of a segment did, as bars: the top
- * landing pages, sources and events, five each with "Show more".
+ * landing pages, sources, events and browser languages (ADR-040), five
+ * each with "Show more".
  */
 
 import { useState } from "react";
@@ -16,6 +17,7 @@ export function Breakdown({ top, color, label }: { top: EventTop; color: string;
       <Bars title="Landing pages" items={top.landing} color={color} testId="segments-top-landing" />
       <Bars title="Sources" items={top.sources} color={color} testId="segments-top-sources" />
       <Bars title="Events" items={top.events} color={color} testId="segments-top-events" />
+      <Bars title="Browser languages" items={top.languages} color={color} testId="segments-top-languages" />
     </section>
   );
 }

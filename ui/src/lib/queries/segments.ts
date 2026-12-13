@@ -315,7 +315,7 @@ export interface EventCondition {
   props?: PropFilter[];
   /** event: a property key whose values split this row. */
   split?: string;
-  field?: "device" | "country";
+  field?: AttrField;
   /** sequence: 2 or 3 steps, in this order. */
   steps?: SeqStep[];
   window?: SeqWindow;
@@ -325,6 +325,9 @@ export interface EventCondition {
 
 /** When the conditions must hold: in one session, or within a window after the first visit. */
 export type EventWithin = "session" | "1d" | "7d" | "30d";
+
+/** The built-in visitor properties an attr condition names (ADR-040 adds language). */
+export type AttrField = "device" | "country" | "language";
 
 export interface EventSegment {
   match: "all" | "any";
@@ -353,6 +356,7 @@ const TopZ = z.object({
   landing: z.array(Choice).nullish().transform((v) => v ?? []),
   sources: z.array(Choice).nullish().transform((v) => v ?? []),
   events: z.array(Choice).nullish().transform((v) => v ?? []),
+  languages: z.array(Choice).nullish().transform((v) => v ?? []),
 });
 export type EventTop = z.infer<typeof TopZ>;
 const StepZ = z.object({
@@ -437,6 +441,7 @@ const EventQueryResponse = z.object({
       .default([]),
     countries: z.array(Choice).default([]),
     devices: z.array(Choice).default([]),
+    languages: z.array(Choice).nullish().transform((v) => v ?? []),
   }),
   truncated: z.boolean().default(false),
   as_of: z.string().optional(),

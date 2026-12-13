@@ -203,8 +203,7 @@ function Columns({ table, canMap, onDone }: { table: SegmentTable; canMap: boole
           </dl>
           {canMap && (
             <p className="text-xs text-muted-foreground">
-              Visitor or Session, and Time, are needed. Of the Properties, only the keys in clavesa.json
-              segments.props_allow reach the data.
+              Visitor or Session, and Time, are needed. Every key of the Properties reaches the data.
             </p>
           )}
         </>

@@ -105,6 +105,7 @@ export function conditionPhrase(c: EventCondition): string {
       return `did ${c.name || "an event"}${n > 1 ? ` at least ${n} times` : ""}${wherePhrase(filtersOf(c))}`;
     }
     case "attr":
+      if (c.field === "language") return `browse in ${v}`;
       return c.field === "country" ? `visited from ${v}` : `visited on ${v}`;
   }
   return "";
@@ -126,7 +127,7 @@ export function conditionChip(c: EventCondition): string {
         .map((f) => ` ${filterPhrase(f)}`)
         .join("")}${n > 1 ? ` ${n}+ times` : ""}`;
     case "attr":
-      return `${c.field === "country" ? "Country" : "Device"} ${v}`;
+      return `${c.field === "country" ? "Country" : c.field === "language" ? "Language" : "Device"} ${v}`;
   }
   return "";
 }

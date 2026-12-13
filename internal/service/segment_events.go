@@ -11,7 +11,11 @@ package service
 //     which stays on the Mac (~/.config/clavesa/segment-keys/<workspace>)
 //   - referrer: the host only
 //   - page: the path only, no query string or fragment
-//   - properties: only the keys of clavesa.json segments.props_allow
+//   - properties: every key but droppedProps, ref cut to its host, keys and
+//     values cut to segments.MaxValueLen, at most maxPropKeys a row; a value
+//     equal to the row's raw visitor or session id is dropped (ADR-039)
+//   - browser language: the l column, else the bl property, kept only
+//     when it is a language tag (browserLang, ADR-040)
 //   - no IP and no user agent: the SQL never selects them
 //
 // A local-warehouse workspace publishes the extracts in its snapshot; the
@@ -31,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +73,12 @@ type EventExtract struct {
 // time in seconds as the difference from the row before (the first row:
 // the time itself) and every other value is its index in Dict. The
 // domain column is Domain.
+//
+// The browser language (l) is a visitor's, not a row's (ADR-040): Langs
+// is pairs of Dict indexes, [v, l, v, l, ...], one pair per visitor with
+// a language, the visitor's newest. A pair per visitor is a fraction of
+// a tenth column on every row, and a reader from before ADR-040 ignores
+// the field.
 type packedExtract struct {
 	Key       string          `json:"key"`
 	Title     string          `json:"title"`
@@ -77,6 +88,7 @@ type packedExtract struct {
 	NoSession bool            `json:"no_session,omitempty"`
 	Dict      []string        `json:"dict"`
 	Rows      json.RawMessage `json:"rows"`
+	Langs     []int           `json:"langs,omitempty"`
 }
 
 // MarshalJSON packs the rows.
@@ -96,8 +108,10 @@ func (x EventExtract) MarshalJSON() ([]byte, error) {
 	buf.WriteByte('[')
 	var prev int64
 	n := 0
+	var langs []int
+	langOf := map[int]bool{} // visitors with a language already
 	for _, r := range x.Rows {
-		if len(r) < len(segments.EventColumns) {
+		if len(r) < segments.MinEventColumns {
 			continue
 		}
 		t, err := strconv.ParseInt(r[3], 10, 64)
@@ -110,9 +124,16 @@ func (x EventExtract) MarshalJSON() ([]byte, error) {
 		fmt.Fprintf(&buf, "[%d,%d,%d,%d,%d,%d,%d,%d,%d]", id(r[1]), id(r[2]), t-prev, id(r[4]), id(r[5]), id(r[6]), id(r[7]), id(r[8]), id(r[9]))
 		prev = t
 		n++
+		// Rows are newest first, so a visitor's first language is its newest.
+		if len(r) > 10 && r[10] != "" {
+			if v := id(r[1]); !langOf[v] {
+				langOf[v] = true
+				langs = append(langs, v, id(r[10]))
+			}
+		}
 	}
 	buf.WriteByte(']')
-	return json.Marshal(packedExtract{Key: x.Key, Title: x.Title, Table: x.Table, Domain: x.Domain, Truncated: x.Truncated, NoSession: x.NoSession, Dict: dict, Rows: buf.Bytes()})
+	return json.Marshal(packedExtract{Key: x.Key, Title: x.Title, Table: x.Table, Domain: x.Domain, Truncated: x.Truncated, NoSession: x.NoSession, Dict: dict, Rows: buf.Bytes(), Langs: langs})
 }
 
 // UnmarshalJSON reads the packed rows.
@@ -135,11 +156,17 @@ func (x *EventExtract) UnmarshalJSON(b []byte) error {
 		}
 		return p.Dict[i], true
 	}
+	lang := map[int64]string{} // visitor index -> language
+	for i := 0; i+1 < len(p.Langs); i += 2 {
+		if l, ok := str(int64(p.Langs[i+1])); ok {
+			lang[int64(p.Langs[i])] = l
+		}
+	}
 	x.Rows = make([][]string, 0, len(rows))
 	var t int64
 	for _, r := range rows {
 		t += r[2]
-		row := []string{p.Domain, "", "", strconv.FormatInt(t, 10), "", "", "", "", "", ""}
+		row := []string{p.Domain, "", "", strconv.FormatInt(t, 10), "", "", "", "", "", "", lang[r[0]]}
 		ok := true
 		for j, col := range []int{1, 2, -1, 4, 5, 6, 7, 8, 9} {
 			if col < 0 {
@@ -200,7 +227,9 @@ func noiseList() string {
 var safeName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // readyExtractSQL is the fixed SQL of a Ready table, or "" when the table
-// is not one. withProps: fact_events with its props column.
+// is not one. withProps: fact_events with its props column, events_typed
+// with its bl column (ADR-040); the build tries without on an error, for
+// a table from before the column.
 func readyExtractSQL(database, table string, withProps bool) string {
 	if !safeName.MatchString(database) || !safeName.MatchString(table) {
 		return ""
@@ -217,15 +246,21 @@ func readyExtractSQL(database, table string, withProps bool) string {
 		}
 		return "SELECT website_domain AS d, canonical_user_id AS v, session_id AS s,\n" +
 			"  CAST(unix_timestamp(edge_time) AS BIGINT) AS t, event_type AS e, page_path AS p,\n" +
-			"  session_referrer AS h, country AS c, device_type AS dv, " + q + " AS q\n" +
+			"  session_referrer AS h, country AS c, device_type AS dv, " + q + " AS q,\n" +
+			"  CAST(NULL AS STRING) AS l\n" +
 			"FROM " + fq + "\n" +
 			"WHERE edge_time >= " + since + " AND event_type NOT IN (" + noiseList() + ")\n" +
 			"ORDER BY t DESC\n" + limit
 	case "events_typed":
+		l := "CAST(NULL AS STRING)"
+		if withProps {
+			l = "bl"
+		}
 		return "SELECT site AS d, coalesce(nullif(uid, ''), sid) AS v, sid AS s,\n" +
 			"  CAST(unix_timestamp(event_ts_utc) AS BIGINT) AS t,\n" +
 			"  CASE WHEN e = 'click' AND sel RLIKE '^[A-Za-z0-9_.-]+$' THEN sel ELSE e END AS e,\n" +
-			"  path AS p, ref_host AS h, country AS c, device AS dv, CAST(NULL AS STRING) AS q\n" +
+			"  path AS p, ref_host AS h, country AS c, device AS dv, CAST(NULL AS STRING) AS q,\n" +
+			"  " + l + " AS l\n" +
 			"FROM " + fq + "\n" +
 			"WHERE NOT is_bot AND sid IS NOT NULL AND sid <> '' AND event_ts_utc >= " + since + "\n" +
 			"  AND e NOT IN (" + noiseList() + ")\n" +
@@ -313,34 +348,123 @@ func pathOnly(p string) string {
 	return p
 }
 
-// allowedProps keeps the allow-listed keys of a JSON object of strings.
-func allowedProps(raw string, allow map[string]bool) string {
-	if raw == "" || len(allow) == 0 {
+// isRawID reports whether s is one of the non-empty ids.
+func isRawID(s string, ids []string) bool {
+	for _, id := range ids {
+		if id != "" && s == id {
+			return true
+		}
+	}
+	return false
+}
+
+// maxPropKeys caps the properties of one row: the beacon endpoint is
+// public, so a sender chooses how many keys a row has.
+const maxPropKeys = 30
+
+// droppedProps are the keys an extract never carries (ADR-039): uid, sid
+// and aid are raw ids that would sit beside the keyed ones (aid is the
+// signed-in user's id); t is the event's own time, and e and p copy the
+// event and page columns. bl is the browser language, which has its own
+// column (ADR-040).
+var droppedProps = map[string]bool{"uid": true, "sid": true, "aid": true, "t": true, "e": true, "p": true, "bl": true}
+
+// langTag is a BCP 47 language tag as browsers send it: a language of 2
+// or 3 letters, then up to three subtags (script, region, variant).
+var langTag = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}$`)
+
+// browserLang is the browser language of a row (ADR-040): col, the
+// table's own language column, else the bl key of the properties raw (a
+// JSON object). The beacon endpoint is public, so only a language tag is
+// kept, in its usual case: "fi-FI", "zh-Hant-TW", "en".
+func browserLang(col, raw string) string {
+	v := strings.TrimSpace(col)
+	if v == "" && raw != "" {
+		var m map[string]any
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			v, _ = m["bl"].(string)
+			v = strings.TrimSpace(v)
+		}
+	}
+	if !langTag.MatchString(v) {
+		return ""
+	}
+	parts := strings.Split(v, "-")
+	parts[0] = strings.ToLower(parts[0])
+	for i := 1; i < len(parts); i++ {
+		switch len(parts[i]) {
+		case 2:
+			parts[i] = strings.ToUpper(parts[i])
+		case 4:
+			parts[i] = strings.ToUpper(parts[i][:1]) + strings.ToLower(parts[i][1:])
+		default:
+			parts[i] = strings.ToLower(parts[i])
+		}
+	}
+	return strings.Join(parts, "-")
+}
+
+// colAt is r[i], or "" for a row too short to have it.
+func colAt(r []string, i int) string {
+	if i < len(r) {
+		return r[i]
+	}
+	return ""
+}
+
+// eventProps is a JSON object of properties, each value a string cut to
+// segments.MaxValueLen (ADR-039). droppedProps are left out, ref is cut
+// to its host, and a value equal to one of ids (the row's raw visitor
+// and session ids) is dropped. A key is cut to the same length, and a
+// row keeps its first maxPropKeys keys in name order.
+func eventProps(raw string, ids ...string) string {
+	if raw == "" {
 		return ""
 	}
 	var m map[string]any
 	if json.Unmarshal([]byte(raw), &m) != nil {
 		return ""
 	}
-	out := map[string]string{}
-	for k, v := range m {
-		if !allow[k] {
-			continue
+	names := make([]string, 0, len(m))
+	for k := range m {
+		if !droppedProps[k] {
+			names = append(names, k)
 		}
+	}
+	sort.Strings(names)
+	out := map[string]string{}
+	for _, k := range names {
+		if len(out) == maxPropKeys {
+			break
+		}
+		v := m[k]
 		s, ok := v.(string)
 		if !ok {
 			s = fmt.Sprint(v)
 		}
-		if len(s) > segments.MaxValueLen {
-			s = s[:segments.MaxValueLen]
+		if isRawID(s, ids) {
+			continue
 		}
-		out[k] = s
+		if k == "ref" {
+			if s = refHost(s); s == "" {
+				continue
+			}
+		}
+		out[cutProp(k)] = cutProp(s)
 	}
 	if len(out) == 0 {
 		return ""
 	}
 	b, _ := json.Marshal(out)
 	return string(b)
+}
+
+// cutProp cuts a property key or value to segments.MaxValueLen.
+func cutProp(s string) string {
+	if len(s) > segments.MaxValueLen {
+		return s[:segments.MaxValueLen]
+	}
+	return s
 }
 
 // sourceSlug is a source's key: table and site, slug-safe.
@@ -380,12 +504,6 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 	if err != nil {
 		return nil, nil, err
 	}
-	allow := map[string]bool{}
-	if m.Segments != nil {
-		for _, k := range m.Segments.PropsAllow {
-			allow[k] = true
-		}
-	}
 	var notes []string
 	var out []EventExtract
 	var key []byte
@@ -400,15 +518,15 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 		}
 		sql := readyExtractSQL(t.Database, t.Table, true)
 		res, err := s.Query(ctx, sql, QueryOptions{Dir: t.Dir, MaxRows: EventExtractRows})
-		if err != nil && t.Table == "fact_events" {
-			// fact_events without a props column.
+		if err != nil {
+			// fact_events without a props column, events_typed without bl.
 			res, err = s.Query(ctx, readyExtractSQL(t.Database, t.Table, false), QueryOptions{Dir: t.Dir, MaxRows: EventExtractRows})
 		}
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("segments: %s.%s: %v", t.Database, t.Table, err))
 			continue
 		}
-		out = append(out, splitBySite(key, t.Database+"."+t.Table, t.Table, res.Rows, res.Truncated, allow)...)
+		out = append(out, splitBySite(key, t.Database+"."+t.Table, t.Table, res.Rows, res.Truncated)...)
 	}
 	// Mapped tables (ADR-038 point 1): the columns an admin chose, with
 	// the same extract rules. The mapping is checked against the table's
@@ -474,7 +592,7 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 			}
 			x := EventExtract{Key: mappedSourceKey(t.Name), Title: t.Name, Table: mp.Table, Truncated: res.Truncated, NoSession: mp.Roles.Session == ""}
 			for _, r := range res.Rows {
-				if row := mappedRow(key, r, allow); row != nil {
+				if row := mappedRow(key, r); row != nil {
 					x.Rows = append(x.Rows, row)
 				}
 			}

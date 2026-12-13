@@ -76,8 +76,9 @@ func TestMarshalWithinCapEventsFirst(t *testing.T) {
 // TestEventExtractPacked: the packed JSON gives back the same rows.
 func TestEventExtractPacked(t *testing.T) {
 	x := EventExtract{Key: "k", Title: "s", Table: "d.t", Domain: "s", Truncated: true, Rows: [][]string{
-		{"s", "va", "sa", "1700000100", "pageview", "/a", "google.com", "FI", "mobile", `{"em":"x"}`},
-		{"s", "va", "sa", "1700000000", "pageview", "/", "", "", "", ""},
+		{"s", "va", "sa", "1700000100", "pageview", "/a", "google.com", "FI", "mobile", `{"em":"x"}`, "fi-FI"},
+		{"s", "va", "sa", "1700000000", "pageview", "/", "", "", "", "", "fi-FI"},
+		{"s", "vb", "sb", "1700000000", "pageview", "/", "", "", "", "", ""},
 	}}
 	b, err := json.Marshal(x)
 	if err != nil {
@@ -89,5 +90,38 @@ func TestEventExtractPacked(t *testing.T) {
 	}
 	if !reflect.DeepEqual(x, y) {
 		t.Errorf("round trip:\n%v\n%v\n%s", x, y, b)
+	}
+	// The language travels once per visitor, not on every row (ADR-040).
+	var p struct {
+		Langs []int `json:"langs"`
+	}
+	if err := json.Unmarshal(b, &p); err != nil || len(p.Langs) != 2 {
+		t.Errorf("langs: %v %v", p.Langs, err)
+	}
+	// A summary from before ADR-040 has no langs: every row reads with
+	// an empty language.
+	old := []byte(`{"key":"k","domain":"s","dict":["","va","sa","pageview","/"],"rows":[[1,2,1700000000,3,4,0,0,0,0]]}`)
+	var z EventExtract
+	if err := json.Unmarshal(old, &z); err != nil || len(z.Rows) != 1 || len(z.Rows[0]) != 11 || z.Rows[0][10] != "" {
+		t.Errorf("old summary: %v %v", z.Rows, err)
+	}
+}
+
+func TestBrowserLang(t *testing.T) {
+	for _, c := range []struct{ col, raw, want string }{
+		{"", `{"bl":"fi-fi"}`, "fi-FI"},
+		{"EN", "", "en"},
+		{"zh-hant-tw", "", "zh-Hant-TW"},
+		{"", `{"bl":"<script>"}`, ""},
+		{"", `{"bl":"en-US-x-very-long-tag-here"}`, ""},
+		{"", `{"v":"fi"}`, ""},
+		{"sv-FI", `{"bl":"fi"}`, "sv-FI"},
+	} {
+		if got := browserLang(c.col, c.raw); got != c.want {
+			t.Errorf("browserLang(%q, %q) = %q, want %q", c.col, c.raw, got, c.want)
+		}
+	}
+	if eventProps(`{"bl":"fi","v":"x"}`) != `{"v":"x"}` {
+		t.Error("bl stays in the properties")
 	}
 }

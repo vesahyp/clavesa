@@ -264,3 +264,45 @@ func TestEventWithin(t *testing.T) {
 		t.Error("within 2d: no error")
 	}
 }
+
+// The browser language is a built-in visitor property (ADR-040): a
+// condition, a choice, a next candidate and a row of the breakdown.
+func TestEventLanguage(t *testing.T) {
+	evs := exampleEvents()
+	for i := range evs {
+		switch evs[i].V {
+		case "v1", "v3":
+			evs[i].Lang = "fi-FI"
+		case "v2":
+			evs[i].Lang = "sv-SE"
+		}
+	}
+	ds := NewEventDataset(evs, "ecarbrowser.fi", nil)
+	fi := EventCondition{Kind: "attr", Field: "language", Values: []string{"fi-FI"}}
+	if n := size(t, ds, "visitors", EventSegment{Conditions: []EventCondition{fi}}); n != 2 {
+		t.Errorf("fi-FI visitors = %d, want 2", n)
+	}
+	r, err := ds.Evaluate(context.Background(), EventRequest{Start: "2026-12-01", End: "2026-12-02", Next: true, Segments: []EventSegment{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Choices.Languages; len(got) != 2 || got[0] != (EventChoice{"fi-FI", 2}) || got[1] != (EventChoice{"sv-SE", 1}) {
+		t.Errorf("choices = %v", got)
+	}
+	if top := r.Segments[0].Top; top == nil || len(top.Languages) != 2 || top.Languages[0].Value != "fi-FI" {
+		t.Errorf("breakdown = %+v", top)
+	}
+	found := false
+	for _, c := range r.Segments[0].Next {
+		if c.Condition != nil && c.Condition.Kind == "attr" && c.Condition.Field == "language" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("no language among the next conditions")
+	}
+	bad := EventRequest{Segments: []EventSegment{{Conditions: []EventCondition{{Kind: "attr", Field: "browser", Values: []string{"x"}}}}}}
+	if ValidateEventRequest(bad) == nil {
+		t.Error("attr field browser passed")
+	}
+}

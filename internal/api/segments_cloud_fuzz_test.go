@@ -19,8 +19,8 @@ import (
 // FuzzCloudSegmentsHTTP sends raw bodies to POST /segments/query of a
 // cloud workspace (ADR-038, update 2026-12-10) and checks two things:
 // every SQL text that reaches Athena is the one a plain request causes,
-// and no answer carries an id, a page's query string or a property that
-// props_allow does not name, though the rows hold all of them.
+// and no answer carries a raw id or a page's or referrer's query string,
+// though the rows hold them. Every property key passes (ADR-039).
 func FuzzCloudSegmentsHTTP(f *testing.F) {
 	for _, seed := range []string{
 		`{"v":2,"source":"fact-events-heineli-fi","days":30,"next":true,"segments":[{"conditions":[]}]}`,
@@ -40,14 +40,14 @@ func FuzzCloudSegmentsHTTP(f *testing.F) {
 	now := time.Now().Unix()
 	ts := func(ago int64) string { return strconv.FormatInt(now-ago, 10) }
 	rows := [][]string{
-		{"heineli.fi", "raw-visitor-1", "raw-session-1", ts(300), "pageview", "%2Fa%3Fem%3Dsecret%40mail.fi", "https://www.google.com/search?q=secretq", "FI", "mobile", `{"k":"v","em":"secret@mail.fi"}`},
-		{"heineli.fi", "raw-visitor-1", "raw-session-1", ts(200), "pageview", "/b?em=secret@mail.fi#x", "", "FI", "mobile", `{"k":"w"}`},
-		{"heineli.fi", "raw-visitor-2", "raw-session-2", ts(100), "click", "/a", "", "SE", "desktop", `{"em":"secret@mail.fi"}`},
+		{"heineli.fi", "raw-visitor-1", "raw-session-1", ts(300), "pageview", "%2Fa%3Fem%3Dsecret%40mail.fi", "https://www.google.com/search?q=secretq", "FI", "mobile", `{"k":"v","em":"person@mail.fi","ref":"https://www.google.com/search?q=secretq","uid":"raw-visitor-9","sid":"raw-session-9","aid":"raw-account-9","p":"/a?em=secret@mail.fi"}`},
+		{"heineli.fi", "raw-visitor-1", "raw-session-1", ts(200), "pageview", "/b?em=secret@mail.fi#x", "", "FI", "mobile", `{"k":"w","uid":"raw-visitor-1"}`},
+		{"heineli.fi", "raw-visitor-2", "raw-session-2", ts(100), "click", "/a", "", "SE", "desktop", `{"em":"person@mail.fi"}`},
 	}
-	banned := []string{"raw-visitor", "raw-session", "secret", "em="}
+	banned := []string{"raw-visitor", "raw-session", "raw-account", "secret", "em="}
 
 	ws := f.TempDir()
-	if err := os.WriteFile(ws+"/clavesa.json", []byte(`{"name":"web","cloud":"aws","version":1,"segments":{"props_allow":["k"]}}`), 0o644); err != nil {
+	if err := os.WriteFile(ws+"/clavesa.json", []byte(`{"name":"web","cloud":"aws","version":1,"segments":{}}`), 0o644); err != nil {
 		f.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -63,7 +63,9 @@ func FuzzCloudSegmentsHTTP(f *testing.F) {
 		mu.Unlock()
 		return rows, false, nil
 	}
-	svc.WithEventExtracts(func(ctx context.Context) ([]service.EventExtract, error) { return svc.BuildCloudEventExtracts(ctx, run) })
+	svc.WithEventExtracts(func(ctx context.Context) ([]service.EventExtract, error) {
+		return svc.BuildCloudEventExtracts(ctx, run)
+	})
 	mux := http.NewServeMux()
 	api.NewSegmentsHandler(svc).RegisterRoutes(mux)
 

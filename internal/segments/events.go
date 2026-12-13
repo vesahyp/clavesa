@@ -40,7 +40,8 @@ type Event struct {
 	Host    string            // referrer host, "" when none
 	Country string            // two letters, or ""
 	Device  string            // mobile, desktop, tablet, or ""
-	Props   map[string]string // allow-listed properties only
+	Lang    string            // browser language ("fi-FI", "en"), or "" (ADR-040)
+	Props   map[string]string // the event's properties (ADR-039)
 }
 
 // PageEvents are the event names that count as a page read.
@@ -53,7 +54,7 @@ var PageEvents = []string{"pageview", "session_start"}
 //	event      name, n: at least n times; props: "where" filters
 //	           (PropFilter, all must pass); prop + values: the single
 //	           "is one of" filter of segments saved before props
-//	attr       field: "device" or "country"; values
+//	attr       field: "device", "country" or "language"; values
 //	sequence   steps: 2 or 3 steps in this order; window: "", 1h, 1d, 7d,
 //	           30d from the first step to the last; scope: "" (the
 //	           visitor's events) or "session" (all steps in one session)
@@ -141,12 +142,13 @@ type EventSize struct {
 }
 
 // EventTop is a segment's breakdown: visitors per landing page (the
-// first page of a session, grouped as PagePattern), per source and per
-// event, the top topBreakdown of each.
+// first page of a session, grouped as PagePattern), per source, per
+// event and per browser language, the top topBreakdown of each.
 type EventTop struct {
-	Landing []EventChoice `json:"landing"`
-	Sources []EventChoice `json:"sources"`
-	Events  []EventChoice `json:"events"`
+	Landing   []EventChoice `json:"landing"`
+	Sources   []EventChoice `json:"sources"`
+	Events    []EventChoice `json:"events"`
+	Languages []EventChoice `json:"languages"`
 }
 
 // topBreakdown is how many values of each breakdown a segment carries.
@@ -171,6 +173,7 @@ type EventChoices struct {
 	Events    []EventName   `json:"events"`
 	Countries []EventChoice `json:"countries"`
 	Devices   []EventChoice `json:"devices"`
+	Languages []EventChoice `json:"languages"`
 }
 
 // EventResult answers an EventRequest.
@@ -311,8 +314,8 @@ func (c EventCondition) validate() error {
 	case "sequence":
 		return c.validateSequence()
 	case "attr":
-		if c.Field != "device" && c.Field != "country" {
-			return fmt.Errorf("attr field %q: use device or country", c.Field)
+		if !IsAttrField(c.Field) {
+			return fmt.Errorf("attr field %q: use device, country or language", c.Field)
 		}
 		if len(c.Values) == 0 {
 			return fmt.Errorf("attr needs a value")
@@ -321,6 +324,26 @@ func (c EventCondition) validate() error {
 		return fmt.Errorf("unknown kind %q", c.Kind)
 	}
 	return nil
+}
+
+// AttrFields are the built-in visitor properties an attr condition can
+// name: what the pipeline gives every row, with no site code.
+var AttrFields = []string{"device", "country", "language"}
+
+// IsAttrField reports whether f is one of AttrFields.
+func IsAttrField(f string) bool { return contains(AttrFields, f) }
+
+// Attr is the value of a built-in visitor property of e.
+func (e *Event) Attr(field string) string {
+	switch field {
+	case "device":
+		return e.Device
+	case "country":
+		return e.Country
+	case "language":
+		return e.Lang
+	}
+	return ""
 }
 
 // SourceLabel names where a session came from, by its referrer host.
@@ -511,7 +534,7 @@ func (ds *EventDataset) size(us []*unit, days []string, firstDay map[string]stri
 
 // top is the breakdown of a segment's units, by visitor.
 func (ds *EventDataset) top(us []*unit, sessSource map[string]string) *EventTop {
-	landing, sources, events := map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}
+	landing, sources, events, langs := map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}
 	add := func(t map[string]map[string]bool, v, vis string) {
 		if v == "" {
 			return
@@ -525,6 +548,7 @@ func (ds *EventDataset) top(us []*unit, sessSource map[string]string) *EventTop 
 		seen := map[string]bool{}
 		for _, i := range u.evs {
 			e := &ds.events[i]
+			add(langs, e.Lang, u.visitor)
 			if !seen[e.S] {
 				seen[e.S] = true
 				src, ok := sessSource[e.S]
@@ -561,7 +585,7 @@ func (ds *EventDataset) top(us []*unit, sessSource map[string]string) *EventTop 
 		}
 		return out
 	}
-	return &EventTop{Landing: list(landing), Sources: list(sources), Events: list(events)}
+	return &EventTop{Landing: list(landing), Sources: list(sources), Events: list(events), Languages: list(langs)}
 }
 
 // matchesWithin tests seg on the part of u that its Within names: any
@@ -675,12 +699,7 @@ func (ds *EventDataset) test(u *unit, c EventCondition) bool {
 		return len(c.Steps) > 0 && ds.seqReached(u.evs, c.Steps, windowSeconds(c.Window), c.Scope == "session") >= len(c.Steps)
 	case "attr":
 		for _, i := range u.evs {
-			e := &ds.events[i]
-			v := e.Device
-			if c.Field == "country" {
-				v = e.Country
-			}
-			if contains(c.Values, v) {
+			if contains(c.Values, ds.events[i].Attr(c.Field)) {
 				return true
 			}
 		}
@@ -732,7 +751,7 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 		}
 		t[v][vis] = true
 	}
-	src, pages, evs, ctry, dev := tally{}, tally{}, tally{}, tally{}, tally{}
+	src, pages, evs, ctry, dev, lang := tally{}, tally{}, tally{}, tally{}, tally{}, tally{}
 	props := map[string]map[string]tally{} // event -> prop -> value
 	for _, u := range us {
 		add(src, u.source, u.visitor)
@@ -755,6 +774,7 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 			}
 			add(ctry, e.Country, u.visitor)
 			add(dev, e.Device, u.visitor)
+			add(lang, e.Lang, u.visitor)
 		}
 	}
 	topN := func(t tally, n int) []EventChoice {
@@ -774,7 +794,7 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 		return out
 	}
 	top := func(t tally) []EventChoice { return topN(t, topEventValues) }
-	c := EventChoices{Sources: top(src), Pages: top(pages), Countries: top(ctry), Devices: top(dev), Events: []EventName{}}
+	c := EventChoices{Sources: top(src), Pages: top(pages), Countries: top(ctry), Devices: top(dev), Languages: top(lang), Events: []EventName{}}
 	for _, ch := range topN(evs, topEventNames) {
 		n := EventName{EventChoice: ch}
 		if p := props[ch.Value]; len(p) > 0 {
@@ -789,17 +809,26 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 }
 
 // EventColumns are the columns an events extract has, in this order.
-var EventColumns = []string{"d", "v", "s", "t", "e", "p", "h", "c", "dv", "q"}
+// l, the browser language, came last (ADR-040): a row from before it has
+// ten columns and no language.
+var EventColumns = []string{"d", "v", "s", "t", "e", "p", "h", "c", "dv", "q", "l"}
+
+// MinEventColumns is the length of a row from before the l column.
+const MinEventColumns = 10
 
 // ParseEventRow turns one extract row (EventColumns, as strings) into an
 // Event. ok is false for a row without a visitor, session or time.
 func ParseEventRow(r []string) (Event, string, bool) {
-	if len(r) < len(EventColumns) {
+	if len(r) < MinEventColumns {
 		return Event{}, "", false
 	}
 	t, err := strconv.ParseInt(strings.TrimSpace(r[3]), 10, 64)
 	if err != nil || r[1] == "" || r[2] == "" {
 		return Event{}, "", false
 	}
-	return Event{V: r[1], S: r[2], T: t, E: r[4], P: r[5], Host: r[6], Country: r[7], Device: r[8]}, r[0], true
+	e := Event{V: r[1], S: r[2], T: t, E: r[4], P: r[5], Host: r[6], Country: r[7], Device: r[8]}
+	if len(r) > 10 {
+		e.Lang = r[10]
+	}
+	return e, r[0], true
 }

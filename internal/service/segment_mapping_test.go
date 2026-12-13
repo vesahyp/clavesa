@@ -242,21 +242,17 @@ func TestMappedPropertiesKeepOnlyAllowedKeys(t *testing.T) {
 	if sql := mappedExtractSQL("ws__traffic", "events", r, "string"); !strings.Contains(sql, "CAST(q AS STRING) AS q") {
 		t.Errorf("a string column is not cast:\n%s", sql)
 	}
-	allow := map[string]bool{"name": true, "method": true}
 	key := []byte("k")
 	for raw, want := range map[string]string{
-		`{"name":"signin","uid":"u1","sid":"s1"}`: `{"name":"signin"}`,
-		`?method=google&uid=u1`:                   `{"method":"google"}`,
-		`uid=u1&sid=s1`:                           ``,
-		``:                                        ``,
+		`{"name":"signin","v":"fi"}`:              `{"name":"signin","v":"fi"}`,
+		`?method=google&v=en`:                     `{"method":"google","v":"en"}`,
+		`{"name":"signin","uid":"u1","sid":"s1"}`: `{"name":"signin"}`, // raw ids stay out
+		``: ``,
 	} {
-		row := mappedRow(key, []string{"", "u1", "s1", "1", "screen", "/", "", "", "", raw}, allow)
+		row := mappedRow(key, []string{"", "u1", "s1", "1", "screen", "/", "", "", "", raw})
 		if row[9] != want {
-			t.Errorf("props of %q = %q, want %q", raw, row[9], want)
+			t.Errorf("props of %q = %q, want %q (every key)", raw, row[9], want)
 		}
-	}
-	if row := mappedRow(key, []string{"", "u1", "s1", "1", "screen", "/", "", "", "", `{"name":"x"}`}, nil); row[9] != "" {
-		t.Errorf("no allow list kept %q", row[9])
 	}
 }
 

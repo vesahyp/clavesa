@@ -108,13 +108,10 @@ type Manifest struct {
 	Segments *Segments `json:"segments,omitempty"`
 }
 
-// Segments is the "segments" block of clavesa.json (ADR-038).
-type Segments struct {
-	// PropsAllow names the event property keys a published events
-	// extract keeps; every other key is dropped. Empty keeps none: a
-	// property value can be personal data (an email in `em`).
-	PropsAllow []string `json:"props_allow,omitempty"`
-}
+// Segments is the "segments" block of clavesa.json (ADR-038). Its
+// presence turns segments on. An extract keeps every event property key
+// (ADR-039); a props_allow key from before ADR-039 is ignored.
+type Segments struct{}
 
 // AWSNamesWorkspace is the Manifest.AWSNames value for workspace-scoped names.
 const AWSNamesWorkspace = "workspace"

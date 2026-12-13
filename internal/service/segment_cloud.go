@@ -71,12 +71,6 @@ func (s *Service) BuildCloudEventExtracts(ctx context.Context, run AthenaRows) (
 	if err != nil || m == nil {
 		return nil, err
 	}
-	allow := map[string]bool{}
-	if m.Segments != nil {
-		for _, k := range m.Segments.PropsAllow {
-			allow[k] = true
-		}
-	}
 	body, refs, err := s.catalogSnapshotFn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the tables of the workspace: %w", err)
@@ -98,23 +92,23 @@ func (s *Service) BuildCloudEventExtracts(ctx context.Context, run AthenaRows) (
 		if s.systemDatabase(t.Database) || readyAthenaSQL(t.Database, t.Table, false, now) == "" {
 			continue
 		}
-		withProps := len(allow) > 0 && cols[t.Database+"."+t.Table]["props"]
+		withProps := cols[t.Database+"."+t.Table]["props"]
 		rows, truncated, err := run(ctx, readyAthenaSQL(t.Database, t.Table, withProps, now), CloudEventRows)
 		if err != nil {
 			return nil, fmt.Errorf("segments: %s.%s: %w", t.Database, t.Table, err)
 		}
-		out = append(out, splitBySite(key, t.Database+"."+t.Table, t.Table, rows, truncated, allow)...)
+		out = append(out, splitBySite(key, t.Database+"."+t.Table, t.Table, rows, truncated)...)
 	}
 	return out, nil
 }
 
 // splitBySite makes one extract per site of a Ready table's rows
 // (segments.EventColumns), with the extract rules applied.
-func splitBySite(key []byte, fq, table string, rows [][]string, truncated bool, allow map[string]bool) []EventExtract {
+func splitBySite(key []byte, fq, table string, rows [][]string, truncated bool) []EventExtract {
 	bySite := map[string]*EventExtract{}
 	var order []string
 	for _, r := range rows {
-		if len(r) < len(segments.EventColumns) || r[1] == "" || r[2] == "" {
+		if len(r) < segments.MinEventColumns || r[1] == "" || r[2] == "" {
 			continue
 		}
 		site := strings.ToLower(strings.TrimSpace(r[0]))
@@ -126,7 +120,8 @@ func splitBySite(key []byte, fq, table string, rows [][]string, truncated bool, 
 		}
 		x.Rows = append(x.Rows, []string{
 			site, keyed(key, r[1]), keyed(key, r[2]), r[3], r[4],
-			pathOnly(r[5]), hostOnly(r[6]), r[7], r[8], allowedProps(r[9], allow),
+			pathOnly(r[5]), hostOnly(r[6]), r[7], r[8], eventProps(r[9], r[1], r[2]),
+			browserLang(colAt(r, 10), r[9]),
 		})
 	}
 	sort.Strings(order)

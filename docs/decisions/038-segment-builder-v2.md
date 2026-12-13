@@ -756,3 +756,13 @@ reuse. Edits cost no Athena.
 yet. A source past 50,000 events in 90 days is cut to the newest and
 the page says "Data from <day>"; past that the grammar-to-SQL compiler
 is the path.
+
+## Update (2026-12-13): every property key passes
+
+The property allowlist (`segments.props_allow`, "Event properties" under
+the extract rules, and the same rule for mapped tables under "event
+properties, as built") is replaced by
+[ADR-039](039-segment-props-all-keys.md): every key reaches the
+extract, with no allowlist and no value redaction. A property whose
+value equals the row's own raw visitor or session id is dropped, so the
+keyed ids stay keyed. The other points of this ADR hold.

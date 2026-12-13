@@ -9,7 +9,7 @@ import { X } from "lucide-react";
 
 import { filtersOf } from "@/components/segments/describe";
 import { SplitBy, WhereFilters } from "@/components/segments/WhereFilters";
-import type { EventChoice, EventCondition, EventQueryResponse } from "@/lib/queries";
+import type { AttrField, EventChoice, EventCondition, EventQueryResponse } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 type Choices = EventQueryResponse["choices"];
@@ -18,7 +18,7 @@ export const KINDS: { kind: Exclude<EventCondition["kind"], "sequence">; label: 
   { kind: "came_from", label: "Came from" },
   { kind: "pages", label: "Read pages" },
   { kind: "event", label: "Did an event" },
-  { kind: "attr", label: "Device or country" },
+  { kind: "attr", label: "Device, country or language" },
 ];
 
 const COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20];
@@ -27,7 +27,7 @@ const COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20];
 export function kindAvailable(kind: EventCondition["kind"], c: Choices | undefined): boolean {
   if (!c) return false;
   if (kind === "event") return c.events.length > 0;
-  if (kind === "attr") return c.devices.length > 0 || c.countries.length > 0;
+  if (kind === "attr") return c.devices.length > 0 || c.countries.length > 0 || c.languages.length > 0;
   return true;
 }
 
@@ -42,8 +42,17 @@ export function newCondition(kind: Exclude<EventCondition["kind"], "sequence">, 
       return { kind, n: 1, name: c?.events[0]?.value ?? "" };
     case "attr":
       if (!c?.devices.length && c?.countries.length) return { kind, field: "country", values: [c.countries[0].value] };
+      if (!c?.devices.length && c?.languages.length) return { kind, field: "language", values: [c.languages[0].value] };
       return { kind, field: "device", values: [c?.devices.find((d) => d.value === "mobile")?.value ?? c?.devices[0]?.value ?? "mobile"] };
   }
+}
+
+/** The label of each built-in visitor property. */
+export const ATTR_LABEL: Record<AttrField, string> = { device: "Device", country: "Country", language: "Browser language" };
+
+/** The values the data has for a built-in visitor property. */
+function attrList(c: Choices, f: AttrField): EventChoice[] {
+  return f === "country" ? c.countries : f === "language" ? c.languages : c.devices;
 }
 
 /** Events as the pill lists them: the 20 most used, then the rest A to Z. */
@@ -98,7 +107,7 @@ export function ConditionSentence({
   onChange: (c: EventCondition) => void;
   onRemove: () => void;
 }) {
-  const c = choices ?? { sources: [], pages: [], events: [], countries: [], devices: [] };
+  const c = choices ?? { sources: [], pages: [], events: [], countries: [], devices: [], languages: [] };
   let body: React.ReactNode = null;
 
   if (cond.kind === "came_from") {
@@ -174,24 +183,25 @@ export function ConditionSentence({
     );
   } else if (cond.kind === "attr") {
     const field = cond.field ?? "device";
-    const list = field === "country" ? c.countries : c.devices;
+    const list = attrList(c, field);
     const v = cond.values?.[0] ?? "";
     body = (
       <>
         <Pill
-          label="Device or country"
+          label="Device, country or language"
           value={field}
           onChange={(x) => {
-            const f = x as "device" | "country";
-            const first = (f === "country" ? c.countries : c.devices)[0]?.value ?? "";
+            const f = x as AttrField;
+            const first = attrList(c, f)[0]?.value ?? "";
             onChange({ ...cond, field: f, values: [first] });
           }}
         >
           {(c.devices.length > 0 || field === "device") && <option value="device">Device</option>}
           {(c.countries.length > 0 || field === "country") && <option value="country">Country</option>}
+          {(c.languages.length > 0 || field === "language") && <option value="language">Browser language</option>}
         </Pill>
         <span>is</span>
-        <Pill label={field === "country" ? "Country" : "Device"} value={v} onChange={(x) => onChange({ ...cond, values: [x] })}>
+        <Pill label={ATTR_LABEL[field]} value={v} onChange={(x) => onChange({ ...cond, values: [x] })}>
           {options(list, v).map((o) => (
             <option key={o.value} value={o.value}>
               {o.value}

@@ -1,4 +1,4 @@
-.PHONY: setup dev build build-bin build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors
+.PHONY: setup dev build build-bin build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check
 
 RUNNER_IMAGE   ?= clavesa/transform-runner
 RUNNER_VERSION ?= $(shell grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' internal/version/version.go | head -1)
@@ -81,7 +81,7 @@ test: test-go test-runner-py test-cli test-runner ui-new-pipeline-check ui-day-w
 test-go: ## Go unit tests (fast, no binary)
 	go test -v ./...
 
-fuzz-segments: ## Fuzz the cloud segment path (ADR-038, update 2026-12-10): hostile request bodies and leaf values never change the SQL that reaches Athena, a catalog name changes only its quoted self, and no answer carries an id or a value outside props_allow; FUZZTIME=60s per target
+fuzz-segments: ## Fuzz the cloud segment path (ADR-038, update 2026-12-10): hostile request bodies and leaf values never change the SQL that reaches Athena, a catalog name changes only its quoted self, and no answer carries a raw id or a page or referrer query string (ADR-039); FUZZTIME=60s per target
 	go test ./internal/api -run '^$$' -fuzz FuzzCloudSegmentsHTTP -fuzztime $(or $(FUZZTIME),60s)
 	go test ./internal/service -run '^$$' -fuzz FuzzCloudSegmentSQL -fuzztime $(or $(FUZZTIME),60s)
 	go test ./internal/service -run '^$$' -fuzz FuzzReadyAthenaSQLName -fuzztime $(or $(FUZZTIME),60s)
@@ -242,6 +242,10 @@ ui-dashboard-shots: build ## Shots of dashboards and of every widget on an iPhon
 ui-segments-shots: $(if $(or $(LIVE),$(BASE_URL)),,build) ## Segments page (ADR-038) on an iPhone 16: EMPTY_WS=<a workspace with no event source> its empty state (admins: Choose a table; EMPTY_MAP=1 maps a table, MAP_TABLE=<name> picks it, and removes it again; EMPTY_ONLY=1 stops there), then start, came from, read pages, an event, compare with all, compare; checks the summary sentence, the chips, the size and Add a condition on the first screen, sizes change, no sideways scroll, no console error, no failed API call → .shots/segments/<WS>/ (WS=clavesa WS_DIR=~/Repositories/clavesa-dev/site/analytics; LIVE=1 the deployed hosted UI as the check user, WS=site-traffic, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/segments-shots.mjs
+
+segment-language-check: build ## ADR-040 end to end: real chromium sends beacons from fi-FI, en-US and sv-SE visitors, a temp workspace turns them into fact_events and events_typed, and the Segments page lists Browser languages (3, 2, 1) and filters to fi-FI (3) → .shots/segment-language/ (WAIT_MS, KEEP=1 keeps the workspace)
+	cd ui && npx playwright install chromium
+	node ui/scripts/segment-language-check.mjs
 
 ui-chart-motion: build ## Dashboard chart motion on an iPhone 16: first draw, a pie slice and bar_line series off and on, a period change, each sampled per frame (must move), and one step under prefers-reduced-motion; records .shots/motion/<DASHBOARD>-phone.webm (+ .mp4 with ffmpeg) and frames/ (WS_DIR, WS_NAME, DASHBOARD=heineli, PERIOD="Last 7 days", BASE_URL, AWS_PROFILE=webbaa for web-traffic)
 	cd ui && npx playwright install chromium

@@ -358,11 +358,10 @@ func (ds *EventDataset) next(ctx context.Context, units, members []*unit, seg Ev
 		for _, i := range u.evs {
 			e := &ds.events[i]
 			if !ordered {
-				if e.Device != "" {
-					addCond(EventCondition{Kind: "attr", Field: "device", Values: []string{e.Device}}, u.visitor)
-				}
-				if e.Country != "" {
-					addCond(EventCondition{Kind: "attr", Field: "country", Values: []string{e.Country}}, u.visitor)
+				for _, f := range AttrFields {
+					if v := e.Attr(f); v != "" {
+						addCond(EventCondition{Kind: "attr", Field: f, Values: []string{v}}, u.visitor)
+					}
 				}
 			}
 			if ds.isPage(e) {

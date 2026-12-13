@@ -63,8 +63,9 @@ func TestBuildCloudEventExtracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One query: the system database and dim_session are not read.
-	if len(*sqls) != 1 || (*sqls)[0] != readyAthenaSQL("clavesa_web__gold", "fact_events", false, time.Now()) {
+	// One query: the system database and dim_session are not read. The
+	// props column is selected with no segments setting (ADR-039).
+	if len(*sqls) != 1 || (*sqls)[0] != readyAthenaSQL("clavesa_web__gold", "fact_events", true, time.Now()) {
 		t.Fatalf("SQL run: %q", *sqls)
 	}
 	if len(list) != 2 || list[0].Slug != "fact-events-heineli-fi" || list[1].Slug != "fact-events-webbaa-com" || !list[0].Sessions {
@@ -82,7 +83,7 @@ func TestBuildCloudEventExtracts(t *testing.T) {
 	if r[1] == "u1" || r[2] == "s1" || len(r[1]) != 20 {
 		t.Errorf("ids not keyed: %q %q", r[1], r[2])
 	}
-	if r[5] != "/a" || r[6] != "www.google.com" || r[9] != "" {
+	if r[5] != "/a" || r[6] != "www.google.com" || r[9] != `{"em":"x@y.fi","k":"v"}` {
 		t.Errorf("extract rules: page %q referrer %q props %q", r[5], r[6], r[9])
 	}
 	res, err := s.QueryEventSegments(context.Background(), "fact-events-heineli-fi", segments.EventRequest{
@@ -97,7 +98,7 @@ func TestBuildCloudEventExtracts(t *testing.T) {
 }
 
 func TestBuildCloudEventExtractsProps(t *testing.T) {
-	s, sqls := cloudService(t, `{"name":"web","cloud":"aws","version":1,"segments":{"props_allow":["k"]}}`, cloudRows())
+	s, sqls := cloudService(t, `{"name":"web","cloud":"aws","version":1,"segments":{}}`, cloudRows())
 	xs, err := s.evExtracts(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +106,8 @@ func TestBuildCloudEventExtractsProps(t *testing.T) {
 	if (*sqls)[0] != readyAthenaSQL("clavesa_web__gold", "fact_events", true, time.Now()) {
 		t.Errorf("props not selected: %q", (*sqls)[0])
 	}
-	if got := xs[0].Rows[0][9]; got != `{"k":"v"}` {
-		t.Errorf("props: %q (only allowed keys)", got)
+	if got := xs[0].Rows[0][9]; got != `{"em":"x@y.fi","k":"v"}` {
+		t.Errorf("props: %q (every key)", got)
 	}
 }
 
@@ -147,7 +148,7 @@ func FuzzCloudSegmentSQL(f *testing.F) {
 	SegmentCacheTTL = 0 // every query loads, so every query shows its SQL
 	f.Cleanup(func() { SegmentCacheTTL = old })
 	f.Fuzz(func(t *testing.T, v string, n int) {
-		s, sqls := cloudService(t, `{"name":"web","cloud":"aws","version":1,"segments":{"props_allow":["k"]}}`, cloudRows())
+		s, sqls := cloudService(t, `{"name":"web","cloud":"aws","version":1,"segments":{}}`, cloudRows())
 		want := readyAthenaSQL("clavesa_web__gold", "fact_events", true, time.Now())
 		props := []segments.PropFilter{{Key: v, Op: "is", Values: []string{v}}, {Key: "k", Op: "contains", Values: []string{v}},
 			{Key: "k", Op: "matches", Values: []string{v}}, {Key: v, Op: "not_set"}}

@@ -12,6 +12,11 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.31.0] — 2026-12-13
+
+- **Browser language as a built-in visitor property** (ADR-040). `web-tracker/tracker.js` puts `bl` (`navigator.language`, for example `fi-FI`) on every beacon, and `bls` (`navigator.languages`, at most five) on `session_start`. Segments read `bl` beside device and country, from a `bl` column or from the event's properties, so every site with the new tracker gets it with no code of its own: "Device, country or language" filters on it, the next steps offer each language, and a segment's breakdown has visitors per browser language. Only a value shaped like a language tag is kept. In the published summary the language is stored once per visitor, so the summary grows little.
+- **Segments: every event property reaches the Segments page** (ADR-039). The extract no longer keeps only the keys in `clavesa.json` `segments.props_allow`: every key of an event's properties passes, on every workspace, so a step can be filtered and split by any property with no config change (omatienoo-traffic: `lang` where `v` is `fi`, split by `v`). A `props_allow` key left in `clavesa.json` is ignored. The visitor and session ids are still keyed per workspace. The properties `uid`, `sid`, `aid` (raw ids), `t`, `e` and `p` (the event's time, name and page again) are left out, as is a value equal to the row's raw visitor or session id; `ref` is cut to its host. A row keeps at most 30 property keys, and keys and values are cut to 200 characters.
+
 ## [v2.30.0] — 2026-12-11
 
 - **Segments on cloud workspaces, through one fixed Athena query** (ADR-038). A cloud workspace with a Ready `fact_events` table now has visitor data on the Segments page, as a local workspace has. The hosted UI reads the last 90 days (at most 50,000 rows) with one fixed query: no value of a request reaches the SQL, and the filters run in memory on the rows. The query runs under a budget, an audit record and a lease, and Athena can reuse its result within a day. A page path that arrives encoded whole (`%2Fcontact%2F`) is decoded before the path is cut, on cloud and local workspaces.
