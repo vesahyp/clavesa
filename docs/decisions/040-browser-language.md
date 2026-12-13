@@ -27,11 +27,8 @@ browser language belongs beside them.
 ## Decision
 
 1. **Beacon.** `tracker.js` puts `bl` on every beacon: `navigator.language`,
-   cut to 35 characters (`fi-FI`, `en-US`). `session_start` also carries
-   `bls`: `navigator.languages`, at most five, comma-separated, cut to 100
-   characters. The full list is a property of the browser, so it travels
-   once a session, not on every hit. Both skip `sanitize`, like the ids:
-   the tracker makes them, not the site. A site field named `bl` still
+   cut to 35 characters (`fi-FI`, `en-US`). It skips `sanitize`, like the
+   ids: the tracker makes it, not the site. A site field named `bl` still
    wins, as any site field does.
 2. **Where the pipeline finds it.** The segment extract takes the
    language from, in this order: a `bl` column of the table (the
@@ -48,9 +45,7 @@ browser language belongs beside them.
    is the tag as sent: `fi` and `fi-FI` are two values, because they are
    two different browser settings.
 4. **Extract column.** `segments.EventColumns` gains `l` as its eleventh
-   column. `bl` leaves the properties (it has its column); `bls` stays a
-   property of `session_start`, so a segment can filter on it with an
-   event condition.
+   column. `bl` leaves the properties (it has its column).
 5. **Packed once per visitor.** In the published summary the language is
    not a column of every row: `langs` holds pairs of dictionary indexes,
    one pair per visitor, the visitor's newest language. The largest
@@ -82,3 +77,11 @@ browser language belongs beside them.
 - The per-site stats boards (each site's own `analytics.json` board) are
   site code and do not change; they can read `bl` from their own tables
   when a site wants it on its board.
+
+## Update (2026-12-13): no `bls`
+
+A review of v2.31.0 found that `bls` (`navigator.languages` on
+`session_start`) went through the site's sanitizer and that nothing in
+the pipeline or the UI read it. It is removed from the tracker; point 1
+and point 4 above say so. Logs from before the change can still hold a
+`bls` key, which stays an ordinary property.

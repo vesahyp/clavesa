@@ -42,9 +42,8 @@ for example `fi-FI`). Clavesa's segments read it as the built-in **Browser
 language** visitor property, beside device and country, with no code in the
 site or its pipeline (ADR-040).
 
-- `session_start` — first hit of a 30-minute session, with referrer, viewport
-  and `bls`, the browser's full language list (`navigator.languages`, at most
-  five, comma-separated). Answers "where did the visit begin", and only that.
+- `session_start` — first hit of a 30-minute session, with referrer and
+  viewport. Answers "where did the visit begin", and only that.
 - `pageview` — every page load. The path rides on every beacon, so this
   carries no fields of its own. Use it for "which pages were read";
   `session_start` is the landing page and the two are different questions.

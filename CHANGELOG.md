@@ -12,6 +12,11 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.31.1] — 2026-12-13
+
+- **Segments: a failed extract query is no longer run twice.** The build of a Ready table's extract tried again without the props or `bl` column on any error, so a timeout or a permission error ran the query a second time and could give an extract with no language. It now tries again only when Spark says the column does not exist, and the run log says that the table was built without it.
+- **Tracker: `bls` is gone.** `tracker.js` no longer sends `navigator.languages` on `session_start`: it went through the site's sanitizer and nothing read it. `bl` on every beacon is unchanged.
+
 ## [v2.31.0] — 2026-12-13
 
 - **Browser language as a built-in visitor property** (ADR-040). `web-tracker/tracker.js` puts `bl` (`navigator.language`, for example `fi-FI`) on every beacon, and `bls` (`navigator.languages`, at most five) on `session_start`. Segments read `bl` beside device and country, from a `bl` column or from the event's properties, so every site with the new tracker gets it with no code of its own: "Device, country or language" filters on it, the next steps offer each language, and a segment's breakdown has visitors per browser language. Only a value shaped like a language tag is kept. In the published summary the language is stored once per visitor, so the summary grows little.

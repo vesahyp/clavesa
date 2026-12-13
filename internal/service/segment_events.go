@@ -269,6 +269,32 @@ func readyExtractSQL(database, table string, withProps bool) string {
 	return ""
 }
 
+// readyOptionalColumn is the column a Ready table may lack (the one
+// readyExtractSQL reads only with withProps).
+func readyOptionalColumn(table string) string {
+	switch table {
+	case "fact_events":
+		return "props"
+	case "events_typed":
+		return "bl"
+	}
+	return ""
+}
+
+// isMissingColumn reports whether err is Spark's error for an unknown
+// column col: UNRESOLVED_COLUMN (Spark 3.4 and later) or "cannot resolve"
+// (earlier), naming that column.
+func isMissingColumn(err error, col string) bool {
+	if err == nil || col == "" {
+		return false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "UNRESOLVED_COLUMN") && !strings.Contains(strings.ToLower(msg), "cannot resolve") {
+		return false
+	}
+	return strings.Contains(msg, "`"+col+"`") || strings.Contains(msg, "'"+col+"'")
+}
+
 // segmentKey returns the workspace's secret for keyed ids, made on first
 // use (32 random bytes, mode 0600). It never leaves the Mac.
 func segmentKey(name string) ([]byte, error) {
@@ -518,8 +544,11 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 		}
 		sql := readyExtractSQL(t.Database, t.Table, true)
 		res, err := s.Query(ctx, sql, QueryOptions{Dir: t.Dir, MaxRows: EventExtractRows})
-		if err != nil {
-			// fact_events without a props column, events_typed without bl.
+		if col := readyOptionalColumn(t.Table); err != nil && isMissingColumn(err, col) {
+			// fact_events without a props column, events_typed without bl:
+			// a table from before the column. Only that error retries; a
+			// timeout or a permission error is reported as it is.
+			notes = append(notes, fmt.Sprintf("segments: %s.%s has no %s column; built without it", t.Database, t.Table, col))
 			res, err = s.Query(ctx, readyExtractSQL(t.Database, t.Table, false), QueryOptions{Dir: t.Dir, MaxRows: EventExtractRows})
 		}
 		if err != nil {

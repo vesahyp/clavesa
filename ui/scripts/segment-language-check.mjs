@@ -6,7 +6,7 @@
 //    chromium opens it in separate contexts with the locales fi-FI (3
 //    visitors), en-US (2) and sv-SE (1), each reading 2 pages. Every /t.gif
 //    request is captured: each beacon must carry bl equal to the locale, and
-//    each session_start must carry bls.
+//    none may carry bls (removed, review of v2.31.0).
 // 2. Pipeline: a fresh temp workspace. The captured query strings are served
 //    as beacons.json by the same server and registered as an http source. One
 //    pipeline has two PySpark transforms: fact_events (the language only in
@@ -152,15 +152,9 @@ try {
   for (const [uid, set] of uidLangs) if (set.size !== 1) fail(`uid ${uid} sent ${[...set].join(", ")}`);
   const starts = parsed.filter((b) => b.p.get("e") === "session_start");
   if (starts.length !== n) fail(`${starts.length} session_start beacons, want ${n}`);
-  for (const b of starts) {
-    const bls = b.p.get("bls");
-    const bl = b.p.get("bl");
-    if (!bls) fail(`a session_start has no bls: ${b.q}`);
-    else if (!bls.split(",").includes(bl)) fail(`session_start bls ${bls} lacks ${bl}`);
-  }
-  for (const b of parsed) if (b.p.get("e") !== "session_start" && b.p.get("bls")) fail(`a ${b.p.get("e")} beacon carries bls`);
+  for (const b of parsed) if (b.p.get("bls")) fail(`a ${b.p.get("e")} beacon carries bls`);
   const methods = [...new Set(beacons.map((b) => b.method))].join(", ");
-  console.log(`tracker: every beacon has bl, ${starts.length} session_start have bls (methods: ${methods})`);
+  console.log(`tracker: every beacon has bl, none has bls, ${starts.length} session_start (methods: ${methods})`);
   if (failures.length) throw new Error("the tracker check failed");
 
   // ---- 2. the pipeline ---------------------------------------------------

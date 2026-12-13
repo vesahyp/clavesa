@@ -48,15 +48,8 @@
   // navigator.language, read once: "fi-FI", "en-US". A browser can change it
   // mid-visit, but the next page load reads it again, which is enough.
   var browserLang = "";
-  var browserLangs = "";
   try {
     browserLang = trunc(navigator.language || "", 35);
-    // The full preference list, for session_start only: it is a property of
-    // the browser, not of each hit, and every hit carrying it would add ~20
-    // bytes to every log line for nothing.
-    if (navigator.languages && navigator.languages.length) {
-      browserLangs = trunc([].slice.call(navigator.languages, 0, 5).join(","), 100);
-    }
   } catch (e) {}
 
   var UID_KEY = "clv_uid";
@@ -259,8 +252,7 @@
       track("session_start", {
         ref: trunc(document.referrer, 100),
         vw: window.innerWidth,
-        vh: window.innerHeight,
-        bls: browserLangs || null
+        vh: window.innerHeight
       });
     }
 

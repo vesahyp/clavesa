@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -92,5 +93,34 @@ func TestReadyExtractSQL(t *testing.T) {
 	}
 	if got := sourceSlug("fact_events", "www.ecarbrowser.fi"); got != "fact-events-www-ecarbrowser-fi" {
 		t.Errorf("sourceSlug: %q", got)
+	}
+}
+
+// Only Spark's unknown-column error for the optional column retries the
+// build without it (review of v2.31.0): a timeout or a permission error
+// must not run the query twice and quietly drop the language.
+func TestIsMissingColumn(t *testing.T) {
+	cases := []struct {
+		msg, col string
+		want     bool
+	}{
+		{"[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `props` cannot be resolved. Did you mean one of the following? [`page_path`]", "props", true},
+		{"[UNRESOLVED_COLUMN.WITHOUT_SUGGESTION] A column or function parameter with name `bl` cannot be resolved.", "bl", true},
+		{"cannot resolve 'bl' given input columns: [e, sid]", "bl", true},
+		{"[UNRESOLVED_COLUMN.WITH_SUGGESTION] ... name `ref_host` cannot be resolved", "bl", false},
+		{"context deadline exceeded", "props", false},
+		{"AccessDenied: s3://bucket/key", "bl", false},
+		{"[UNRESOLVED_COLUMN] `props`", "", false},
+	}
+	for _, c := range cases {
+		if got := isMissingColumn(errors.New(c.msg), c.col); got != c.want {
+			t.Errorf("isMissingColumn(%q, %q) = %v, want %v", c.msg, c.col, got, c.want)
+		}
+	}
+	if isMissingColumn(nil, "bl") {
+		t.Error("nil error")
+	}
+	if readyOptionalColumn("fact_events") != "props" || readyOptionalColumn("events_typed") != "bl" || readyOptionalColumn("x") != "" {
+		t.Error("readyOptionalColumn")
 	}
 }
