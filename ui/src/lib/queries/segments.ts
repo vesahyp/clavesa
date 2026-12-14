@@ -386,6 +386,9 @@ export interface EventCandidate {
 const Size = z.object({
   visitors: z.number(),
   sessions: z.number(),
+  /** Scope people: users of the app's user store that match but have no
+   * visit in the range. Not in visitors (ADR-041). */
+  no_visit: z.number().optional(),
   daily: z.array(Daily).default([]),
   error: z.string().optional(),
   top: TopZ.nullish(),

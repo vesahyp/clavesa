@@ -311,11 +311,19 @@ function Summary({
         <Skeleton className="h-12 w-full" />
       ) : compare && data.segments[1] ? (
         <div className="space-y-1">
-          <Line label="A" color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? 0} total={data.total.visitors} testId="segments-size-a" />
-          <Line label="B" color={COLOR_B} seg={b} people={people} n={data.segments[1].visitors} total={data.total.visitors} testId="segments-size-b" />
+          <Line label="A" color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? 0} total={data.total.visitors} noVisit={data.segments[0]?.no_visit} testId="segments-size-a" />
+          <Line label="B" color={COLOR_B} seg={b} people={people} n={data.segments[1].visitors} total={data.total.visitors} noVisit={data.segments[1].no_visit} testId="segments-size-b" />
         </div>
       ) : (
-        <Line color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? data.total.visitors} total={data.total.visitors} testId="segments-size-a" />
+        <Line
+          color={COLOR_A}
+          seg={a}
+          people={people}
+          n={data.segments[0]?.visitors ?? data.total.visitors}
+          total={data.total.visitors}
+          noVisit={data.segments[0] ? data.segments[0].no_visit : data.total.no_visit}
+          testId="segments-size-a"
+        />
       )}
     </div>
   );
@@ -329,6 +337,7 @@ function Line({
   total,
   testId,
   people,
+  noVisit = 0,
 }: {
   label?: string;
   color: string;
@@ -337,26 +346,36 @@ function Line({
   total: number;
   testId: string;
   people: boolean;
+  /** Users of the app's user store that match but have no visit in the
+   * range (scope people, ADR-041): shown apart, never in n or total. */
+  noVisit?: number;
 }) {
   const narrowed = seg.conditions.length > 0;
   return (
-    <p data-testid={testId} className="text-base leading-snug pointer-fine:text-sm">
-      {label && (
-        <span className="mr-1.5 font-semibold" style={{ color }}>
-          {label}
+    <>
+      <p data-testid={testId} className="text-base leading-snug pointer-fine:text-sm">
+        {label && (
+          <span className="mr-1.5 font-semibold" style={{ color }}>
+            {label}
+          </span>
+        )}
+        <span data-testid={`${testId}-text`}>{segmentSentence(seg, people)}:</span>{" "}
+        <span data-testid={`${testId}-n`} className="text-xl font-semibold tabular-nums" style={{ color: narrowed ? color : undefined }}>
+          {count(n)}
         </span>
+        {narrowed && (
+          <span className="text-muted-foreground">
+            {" "}
+            of {count(total)} ({pct(n, total)})
+          </span>
+        )}
+      </p>
+      {people && noVisit > 0 && (
+        <p data-testid={`${testId}-no-visit`} className="text-sm text-muted-foreground pointer-fine:text-xs">
+          Not counted: {count(noVisit)} {noVisit === 1 ? "account" : "accounts"} with no visit in this range
+        </p>
       )}
-      <span data-testid={`${testId}-text`}>{segmentSentence(seg, people)}:</span>{" "}
-      <span data-testid={`${testId}-n`} className="text-xl font-semibold tabular-nums" style={{ color: narrowed ? color : undefined }}>
-        {count(n)}
-      </span>
-      {narrowed && (
-        <span className="text-muted-foreground">
-          {" "}
-          of {count(total)} ({pct(n, total)})
-        </span>
-      )}
-    </p>
+    </>
   );
 }
 

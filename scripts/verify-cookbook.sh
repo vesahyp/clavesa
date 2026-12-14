@@ -1417,21 +1417,25 @@ PY
     --page path --event event --person person_id \
     --users-table clavesa_cookbook__analytics.dim_user \
     --users-user user_id --users-plan plan || die "segments map events failed"
-  local seg out total quiet
+  local seg out total idle quiet quiet_idle
   seg='{"conditions":[{"kind":"attr","field":"plan","values":["paid"]},{"kind":"signed_in","not":true}]}'
   out="$(clv segments count --source map-events --scope people --days 30 --segment "$seg" --json 2>"$WORK/seg.err")" \
     || die "segments count failed: $(head -c 400 "$WORK/seg.err")"
   total="$(jq -r '.total.visitors' <<<"$out")"
+  idle="$(jq -r '.total.no_visit // 0' <<<"$out")"
   quiet="$(jq -r '.segments[0].visitors' <<<"$out")"
-  if [[ "$total" == "6" ]]; then
-    pass "people in 30 days = 6 (user-a, user-b, user-c with no events, u2, u3, u5)"
+  quiet_idle="$(jq -r '.segments[0].no_visit // 0' <<<"$out")"
+  # People in a range are the people with an event in it, never more than
+  # the visitors; user-c, with no events, is counted apart (no_visit).
+  if [[ "$total" == "5" && "$idle" == "1" ]]; then
+    pass "people in 30 days = 5 (user-a, user-b, u2, u3, u5), 1 with no visit (user-c)"
   else
-    fail "people in 30 days: expected 6, got '$total'"
+    fail "people in 30 days: expected 5 and 1 with no visit, got '$total' and '$idle'"
   fi
-  if [[ "$quiet" == "1" ]]; then
-    pass "paid and not signed in for 30 days = 1 (user-c)"
+  if [[ "$quiet" == "0" && "$quiet_idle" == "1" ]]; then
+    pass "paid and not signed in for 30 days = user-c, as a user with no visit"
   else
-    fail "paid and not signed in for 30 days: expected 1, got '$quiet'"
+    fail "paid and not signed in for 30 days: expected 0 people and 1 with no visit, got '$quiet' and '$quiet_idle'"
   fi
 }
 

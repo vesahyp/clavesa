@@ -7,8 +7,9 @@ Count one or two segments of an event source, as the Segments page does
 "conditions": [...]}. Conditions: came_from, pages, event, attr (device,
 country, language, plan), sequence, signed_in; any one can carry
 "not": true. --scope people counts people: a signed-in user is one person
-on every browser, and every user of the app's user store is counted, also
-one with no events in the range (ADR-041).
+on every browser. People in the range are the people with an event in it,
+so never more than visitors; the users of the app's user store with no
+visit in the range are counted apart, as "no visit" (ADR-041).
 
 Examples:
   clavesa segments count --source map-events --scope people --days 30 \

@@ -127,8 +127,9 @@ func newSegmentsCountCmd() *cobra.Command {
 "conditions": [...]}. Conditions: came_from, pages, event, attr (device,
 country, language, plan), sequence, signed_in; any one can carry
 "not": true. --scope people counts people: a signed-in user is one person
-on every browser, and every user of the app's user store is counted, also
-one with no events in the range (ADR-041).
+on every browser. People in the range are the people with an event in it,
+so never more than visitors; the users of the app's user store with no
+visit in the range are counted apart, as "no visit" (ADR-041).
 
 Examples:
   clavesa segments count --source map-events --scope people --days 30 \
@@ -166,9 +167,15 @@ Examples:
 				return printJSON(os.Stdout, res)
 			}
 			unit := res.Scope
-			fmt.Printf("%s to %s: %d %s\n", res.Range.Start, res.Range.End, res.Total.Visitors, unit)
+			noVisit := func(n int) string {
+				if n == 0 {
+					return ""
+				}
+				return fmt.Sprintf("; not counted: %d with no visit in the range", n)
+			}
+			fmt.Printf("%s to %s: %d %s%s\n", res.Range.Start, res.Range.End, res.Total.Visitors, unit, noVisit(res.Total.NoVisit))
 			for i, s := range res.Segments {
-				fmt.Printf("segment %d: %d of %d %s (%s)\n", i+1, s.Visitors, res.Total.Visitors, unit, pct(s.Visitors, res.Total.Visitors))
+				fmt.Printf("segment %d: %d of %d %s (%s)%s\n", i+1, s.Visitors, res.Total.Visitors, unit, pct(s.Visitors, res.Total.Visitors), noVisit(s.NoVisit))
 			}
 			return nil
 		},

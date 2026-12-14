@@ -12,6 +12,10 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.32.1] — 2026-12-14
+
+- **Segments: People is never more than Visitors.** In scope People every user of the app's user store was counted as a person, also one with no visit in the range, so a site with 207 visitors and 85 mostly idle accounts showed 290 people. People in a range are now the people with a visit in it, as visitors are. A user with no visit still matches a segment such as "Plan is paid" and "Not signed in", and the page shows it apart: "Not counted: N accounts with no visit in this range" (`no_visit` in `clavesa segments count --json`). The steps, the next-step counts and the plan choices count people with a visit only (ADR-041, amended).
+
 ## [v2.32.0] — 2026-12-13
 
 - **Known users: a signed-in user is one person on every browser, and segments count people** (ADR-041). The `cloudfront-web-analytics` recipe keeps the tracker's `aid` (set by `setAuthId`) as `user_id`, gives every event a `person_id` (the user where known, else the browser; a shared browser keeps its anonymous hits apart), and adds `dim_identity` and a `dim_user` table from the app's own user store. A segment mapping takes a Person column and the user store (Choose a table, or `clavesa segments map --person --users-table`). The Segments page then has a Visitors / People switch: in People every user of the store counts, also one with no visits, so "Plan is paid" and "Not signed in" over the last 30 days finds the paying customers who went quiet. New: the Signed in condition, the Plan attribute, `clavesa segments event-sources` and `clavesa segments count --scope people`. User ids are keyed per workspace before they leave the Mac, as browser ids are.

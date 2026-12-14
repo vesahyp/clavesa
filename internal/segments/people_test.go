@@ -2,6 +2,7 @@ package segments
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -38,16 +39,17 @@ func TestPeopleScope(t *testing.T) {
 		t.Fatal("HasPeople: false")
 	}
 	all := EventSegment{}
-	// Visitors: four browsers. People: A, B, C, the anonymous b3 and b4.
+	// Visitors: four browsers. People: A, B, the anonymous b3 and b4. C
+	// has no visit in the range, so C is no person of it (NoVisit).
 	if got := size(t, ds, "visitors", all); got != 4 {
 		t.Errorf("visitors: %d, want 4", got)
 	}
-	if got := size(t, ds, "people", all); got != 5 {
-		t.Errorf("people: %d, want 5 (A, B, C, b3, b4)", got)
+	if got := size(t, ds, "people", all); got != 4 {
+		t.Errorf("people: %d, want 4 (A, B, b3, b4)", got)
 	}
 	paid := EventCondition{Kind: "attr", Field: PlanField, Values: []string{"paid"}}
-	if got := size(t, ds, "people", EventSegment{Conditions: []EventCondition{paid}}); got != 2 {
-		t.Errorf("plan is paid: %d people, want 2 (A, C)", got)
+	if got := size(t, ds, "people", EventSegment{Conditions: []EventCondition{paid}}); got != 1 {
+		t.Errorf("plan is paid: %d people, want 1 (A; C has no visit)", got)
 	}
 	signed := EventCondition{Kind: "signed_in"}
 	if got := size(t, ds, "people", EventSegment{Conditions: []EventCondition{signed}}); got != 2 {
@@ -56,8 +58,10 @@ func TestPeopleScope(t *testing.T) {
 	notSigned := signed
 	notSigned.Not = true
 	quiet := EventSegment{Conditions: []EventCondition{paid, notSigned}}
-	if got := size(t, ds, "people", quiet); got != 1 {
-		t.Errorf("paid and not signed in: %d, want 1 (C)", got)
+	// C, the paid user who did not sign in, is found, as a user with no
+	// visit (TestPeopleNeverMoreThanVisitors).
+	if got := size(t, ds, "people", quiet); got != 0 {
+		t.Errorf("paid and not signed in: %d people, want 0", got)
 	}
 	// In scope visitors the plan follows the browser's events: b1, b2
 	// and b3 have an event of A, who is paid.
@@ -67,6 +71,63 @@ func TestPeopleScope(t *testing.T) {
 	// Signed in at least 2 times: A (b1, b2, b3).
 	if got := size(t, ds, "people", EventSegment{Conditions: []EventCondition{{Kind: "signed_in", N: 2}}}); got != 1 {
 		t.Errorf("signed in twice: %d, want 1 (A)", got)
+	}
+}
+
+// People in a range are the people with an event in it, as visitors
+// are: a user of the store with no visit adds no person, so there are
+// never more people than visitors. The users with no visit are counted
+// apart, in NoVisit, for "paid, not signed in for 30 days".
+// Omatienoo, 2026-12-14: 207 visitors and 290 people, of which 85 were
+// store users with no visit.
+func TestPeopleNeverMoreThanVisitors(t *testing.T) {
+	ds := NewEventDataset(peopleEvents(), "", nil)
+	users := map[string]string{"A": "paid", "B": "free", "C": "paid"}
+	for i := 0; i < 20; i++ {
+		users[fmt.Sprintf("idle%02d", i)] = "free"
+	}
+	ds.SetUsers(users)
+	eval := func(scope string, seg EventSegment) *EventResult {
+		t.Helper()
+		r, err := ds.Evaluate(context.Background(), EventRequest{Start: "2026-12-01", End: "2026-12-02", Scope: scope, Next: true, Segments: []EventSegment{seg}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	vis := eval("visitors", EventSegment{}).Total.Visitors
+	all := eval("people", EventSegment{})
+	if all.Total.Visitors > vis {
+		t.Fatalf("people %d > visitors %d", all.Total.Visitors, vis)
+	}
+	// A, B, and the anonymous b3 and b4; C and the 20 idle users have
+	// no visit.
+	if all.Total.Visitors != 4 || all.Segments[0].Visitors != 4 {
+		t.Errorf("people: total %d, segment %d, want 4", all.Total.Visitors, all.Segments[0].Visitors)
+	}
+	if all.Total.NoVisit != 21 {
+		t.Errorf("no visit: %d, want 21 (C and 20 idle)", all.Total.NoVisit)
+	}
+	for _, c := range all.Segments[0].Next {
+		if c.Visitors > all.Total.Visitors {
+			t.Errorf("next %+v: %d people, more than the %d in the range", c.Condition, c.Visitors, all.Total.Visitors)
+		}
+	}
+	for _, c := range all.Choices.Plans {
+		if c.Value == "free" && c.Visitors != 1 {
+			t.Errorf("choices.plans free: %d, want 1 (B)", c.Visitors)
+		}
+	}
+	paid := EventCondition{Kind: "attr", Field: PlanField, Values: []string{"paid"}}
+	notSigned := EventCondition{Kind: "signed_in", Not: true}
+	quiet := eval("people", EventSegment{Conditions: []EventCondition{paid, notSigned}})
+	if s := quiet.Segments[0]; s.Visitors != 0 || s.NoVisit != 1 {
+		t.Errorf("paid and not signed in: %d people, %d with no visit, want 0 and 1 (C)", s.Visitors, s.NoVisit)
+	}
+	for _, st := range quiet.Segments[0].Steps {
+		if st.Visitors > all.Total.Visitors || st.Alone > all.Total.Visitors {
+			t.Errorf("step %+v: more than the %d people in the range", st, all.Total.Visitors)
+		}
 	}
 }
 
@@ -81,11 +142,11 @@ func TestPeopleChoicesAndNext(t *testing.T) {
 	for _, c := range r.Choices.Plans {
 		plans[c.Value] = c.Visitors
 	}
-	if plans["paid"] != 2 || plans["free"] != 1 || len(plans) != 2 {
+	if plans["paid"] != 1 || plans["free"] != 1 || len(plans) != 2 {
 		t.Errorf("choices.plans: %v", r.Choices.Plans)
 	}
-	if r.Total.Visitors != 5 {
-		t.Errorf("total people: %d, want 5", r.Total.Visitors)
+	if r.Total.Visitors != 4 || r.Total.NoVisit != 1 {
+		t.Errorf("total people: %d, no visit %d, want 4 and 1 (C)", r.Total.Visitors, r.Total.NoVisit)
 	}
 	var signed, plan, authEvent bool
 	for _, c := range r.Segments[0].Next {
@@ -96,13 +157,13 @@ func TestPeopleChoicesAndNext(t *testing.T) {
 		case c.Condition.Kind == "signed_in":
 			signed = c.Visitors == 2
 		case c.Condition.Kind == "attr" && c.Condition.Field == PlanField && c.Condition.Values[0] == "paid":
-			plan = c.Visitors == 2
+			plan = c.Visitors == 1
 		case c.Condition.Kind == "event" && c.Condition.Name == AuthEvent:
 			authEvent = true
 		}
 	}
 	if !signed || !plan || authEvent {
-		t.Errorf("next: signed in (2) %v, plan paid (2) %v, auth as a plain event %v: %+v", signed, plan, authEvent, r.Segments[0].Next)
+		t.Errorf("next: signed in (2) %v, plan paid (1) %v, auth as a plain event %v: %+v", signed, plan, authEvent, r.Segments[0].Next)
 	}
 }
 

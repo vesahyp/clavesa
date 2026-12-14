@@ -224,9 +224,14 @@ func rowConditions(conds []EventCondition) (prefix [][]EventCondition, alone []E
 	return prefix, alone
 }
 
+// countVisitors counts the visitors (people) of us, leaving out a user
+// with no visit in the range.
 func countVisitors(us []*unit) int {
 	vis := map[string]bool{}
 	for _, u := range us {
+		if u.noVisit() {
+			continue
+		}
 		vis[u.visitor] = true
 	}
 	return len(vis)

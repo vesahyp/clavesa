@@ -20,10 +20,13 @@
 //    dim_identity, the users source and dim_user. `pipeline run`.
 // 4. Asserts: A is one person on 3 browsers; the phone's guest hits are A's;
 //    the shared browser's hits with no aid stay anonymous; dim_identity has
-//    4 rows; people in 30 days are 4 (A, B, C, the shared browser);
-//    "plan is paid and not signed in" is 1 (C), by the CLI and by the API.
+//    4 rows; people in 30 days are 3 (A, B, the shared browser), never
+//    more than the 3 visitors, and C, with no visit, is counted apart
+//    (no_visit 1); "plan is paid and not signed in" is 0 people and C as
+//    1 with no visit, by the CLI and by the API.
 // 5. The Segments page on an iPhone 16: People, Plan is paid, Not signed in
-//    gives 1; screenshots in .shots/known-users/.
+//    gives 0 and "Not counted: 1 account with no visit"; screenshots in
+//    .shots/known-users/.
 // Everything made here is removed at the end (the S3 prefix of this run,
 // the temp workspace); the pool and its two users stay for the next run.
 //
@@ -336,9 +339,9 @@ try {
     "--event", "event", "--person", "person_id", "--users-table", `${db}.dim_user`, "--users-user", "user_id", "--users-plan", "plan", ...w], ws, env);
   const quiet = { conditions: [{ kind: "attr", field: "plan", values: ["paid"] }, { kind: "signed_in", not: true }] };
   const cli = JSON.parse(run(["segments", "count", "--source", "map-events", "--scope", "people", "--days", "30", "--segment", JSON.stringify(quiet), "--json", ...w], ws, env));
-  console.log(`CLI: ${cli.total.visitors} people, paid and not signed in ${cli.segments[0].visitors}`);
-  if (cli.total.visitors !== 4) fail(`CLI: ${cli.total.visitors} people in 30 days, want 4 (A, B, C, the shared browser)`);
-  if (cli.segments[0].visitors !== 1) fail(`CLI: paid and not signed in is ${cli.segments[0].visitors}, want 1 (C)`);
+  console.log(`CLI: ${cli.total.visitors} people (${cli.total.no_visit ?? 0} with no visit), paid and not signed in ${cli.segments[0].visitors} (${cli.segments[0].no_visit ?? 0} with no visit)`);
+  if (cli.total.visitors !== 3 || cli.total.no_visit !== 1) fail(`CLI: ${cli.total.visitors} people in 30 days, ${cli.total.no_visit} with no visit; want 3 (A, B, the shared browser) and 1 (C)`);
+  if (cli.segments[0].visitors !== 0 || cli.segments[0].no_visit !== 1) fail(`CLI: paid and not signed in is ${cli.segments[0].visitors}, ${cli.segments[0].no_visit} with no visit; want 0 and 1 (C)`);
   const vis = JSON.parse(run(["segments", "count", "--source", "map-events", "--days", "30", "--json", ...w], ws, env));
   if (vis.total.visitors !== 3) fail(`CLI: ${vis.total.visitors} visitors, want 3 browsers`);
 
@@ -350,7 +353,8 @@ try {
   const src = ((await (await api("/segments/sources")).json()).events || []).find((s) => s.slug === "map-events");
   if (!src?.people || !src?.plans) fail(`the source does not say people and plans: ${JSON.stringify(src)}`);
   const q = await (await api("/segments/query", { v: 2, source: "map-events", days: 30, scope: "people", segments: [{ match: "all", ...quiet }] })).json();
-  if (q.total?.visitors !== 4 || q.segments?.[0]?.visitors !== 1) fail(`API: ${q.total?.visitors} people, segment ${q.segments?.[0]?.visitors}; want 4 and 1`);
+  if (q.total?.visitors !== 3 || q.segments?.[0]?.visitors !== 0 || q.segments?.[0]?.no_visit !== 1)
+    fail(`API: ${q.total?.visitors} people, segment ${q.segments?.[0]?.visitors} (${q.segments?.[0]?.no_visit} with no visit); want 3, 0 and 1`);
 
   const pageCtx = await browser.newContext({ ...iphone, colorScheme: "dark", reducedMotion: "reduce" });
   const page = await pageCtx.newPage();
@@ -360,7 +364,7 @@ try {
   await page.goto(`${base}/w/${wsName}/segments?source=map-events`, { waitUntil: "domcontentloaded" });
   await page.getByTestId("segments-size-a").waitFor({ timeout: WAIT_MS });
   await page.getByTestId("segments-scope-people").click();
-  await waitSize(page, 4, "all people");
+  await waitSize(page, 3, "all people");
   await shot(page, "1-people");
 
   const sheetKind = async (label) => {
@@ -372,13 +376,15 @@ try {
   await page.getByLabel("Device, country, language or plan").last().selectOption("plan");
   await page.getByLabel("Plan", { exact: true }).last().selectOption("paid");
   await closeEditor(page);
-  await waitSize(page, 2, "plan is paid");
+  await waitSize(page, 1, "plan is paid");
   await sheetKind("Signed in");
   await page.getByTestId("signed-in-not").last().click();
   await closeEditor(page);
-  await waitSize(page, 1, "plan is paid and not signed in");
+  await waitSize(page, 0, "plan is paid and not signed in");
   const text = await page.getByTestId("segments-size-a-text").first().innerText();
-  console.log(`page summary: ${text}`);
+  const idle = await page.getByTestId("segments-size-a-no-visit").first().innerText();
+  console.log(`page summary: ${text} / ${idle}`);
+  if (!/Not counted: 1 account with no visit/.test(idle)) fail(`page: no-visit line is "${idle}", want "Not counted: 1 account with no visit in this range"`);
   await shot(page, "2-paid-not-signed-in");
   await page.close();
 } catch (e) {

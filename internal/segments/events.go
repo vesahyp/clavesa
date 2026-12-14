@@ -150,6 +150,10 @@ type EventSize struct {
 	Sessions int    `json:"sessions"`
 	Daily    []Day  `json:"daily"`
 	Error    string `json:"error,omitempty"`
+	// NoVisit: in scope people, the users of the app's user store that
+	// match and have no event in the range (ADR-041). They are not in
+	// Visitors: people in a range are the people with an event in it.
+	NoVisit int `json:"no_visit,omitempty"`
 	// Top is what the units of a segment did (segments only).
 	Top *EventTop `json:"top,omitempty"`
 	// Steps is the size after each condition (a sequence gives one row
@@ -436,6 +440,12 @@ type unit struct {
 	source   string // the source of its first session in the range
 }
 
+// noVisit reports whether u is a user of the store with no event in the
+// range (scope people). Such a unit can match a segment ("paid, not
+// signed in"), but it is no person of the range: the counts leave it
+// out and count it apart, as NoVisit.
+func (u *unit) noVisit() bool { return len(u.evs) == 0 }
+
 // Evaluate answers req.
 func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventResult, error) {
 	if err := ValidateEventRequest(req); err != nil {
@@ -506,9 +516,11 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 		u.sessions[e.S] = true
 	}
 	if scope == "people" {
-		// Every user of the app's user store is a person, also one with no
+		// Every user of the app's user store is a unit, also one with no
 		// events in the range: "paid, not signed in for 30 days" is about
-		// exactly those (ADR-041).
+		// exactly those (ADR-041). Such a unit is counted apart, as
+		// NoVisit, never as a person: people in a range are the people
+		// with an event in it, so there are never more than visitors.
 		ids := make([]string, 0, len(ds.users))
 		for id := range ds.users {
 			if units[id] == nil {
@@ -595,7 +607,12 @@ func (ds *EventDataset) size(us []*unit, days []string, firstDay map[string]stri
 	sess := 0
 	perDay := map[string]int{}
 	newDay := map[string]int{}
+	noVisit := 0
 	for _, u := range us {
+		if u.noVisit() {
+			noVisit++
+			continue
+		}
 		vis[u.visitor] = true
 		sess += len(u.sessions)
 		for d := range u.days {
@@ -605,7 +622,7 @@ func (ds *EventDataset) size(us []*unit, days []string, firstDay map[string]stri
 			}
 		}
 	}
-	out := EventSize{Visitors: len(vis), Sessions: sess, Daily: make([]Day, 0, len(days))}
+	out := EventSize{Visitors: len(vis), Sessions: sess, NoVisit: noVisit, Daily: make([]Day, 0, len(days))}
 	for _, d := range days {
 		// Daily counts units active that day: visitors, or sessions.
 		out.Daily = append(out.Daily, Day{Day: d, Visitors: perDay[d], New: newDay[d]})
@@ -866,6 +883,13 @@ func (ds *EventDataset) choices(us []*unit) EventChoices {
 	src, pages, evs, ctry, dev, lang, plans := tally{}, tally{}, tally{}, tally{}, tally{}, tally{}, tally{}
 	props := map[string]map[string]tally{} // event -> prop -> value
 	for _, u := range us {
+		if u.noVisit() {
+			// Its plan stays a choice, with the people in the range.
+			if p := ds.planOf(u); p != "" && plans[p] == nil {
+				plans[p] = map[string]bool{}
+			}
+			continue
+		}
 		add(src, u.source, u.visitor)
 		add(plans, ds.planOf(u), u.visitor)
 		for _, i := range u.evs {
