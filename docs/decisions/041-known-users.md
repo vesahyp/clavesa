@@ -63,11 +63,13 @@ could not find a user who did not visit in the range at all.
    days has no events in the range and no segment can find them. The
    size counts people; the daily trend counts the people active on a
    day. *Amended 2026-12-14:* the size counts only the people with an
-   event in the range, as visitors are counted, so there are never more
-   people than visitors. A user with no event in the range still matches
-   a segment, but is counted apart, as `no_visit` ("Not counted: N
-   accounts with no visit in this range" on the page). Counting them as
-   people showed omatienoo 290 people for 207 visitors.
+   event in the range, as visitors are counted. People are then more
+   than visitors only by the browsers shared by two or more users (each
+   user, and the anonymous hits, is one person). A user with no event in
+   the range still matches a segment, but is counted apart, as
+   `no_visit` ("Not counted: N accounts with no visit in this range" on
+   the page, "N matching accounts" under a segment with conditions).
+   Counting them as people showed omatienoo 290 people for 207 visitors.
 7. **Two conditions.** `{"kind": "signed_in", "n": 1}`: at least n `auth`
    events in the range (and in the segment's When scope), with `not` for
    "not signed in". `attr` takes `field: "plan"`, the person's plan from

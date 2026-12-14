@@ -20,12 +20,12 @@
 //    dim_identity, the users source and dim_user. `pipeline run`.
 // 4. Asserts: A is one person on 3 browsers; the phone's guest hits are A's;
 //    the shared browser's hits with no aid stay anonymous; dim_identity has
-//    4 rows; people in 30 days are 3 (A, B, the shared browser), never
+//    4 rows; people in 30 days are 3 (A, B, the shared browser), not
 //    more than the 3 visitors, and C, with no visit, is counted apart
 //    (no_visit 1); "plan is paid and not signed in" is 0 people and C as
 //    1 with no visit, by the CLI and by the API.
 // 5. The Segments page on an iPhone 16: People, Plan is paid, Not signed in
-//    gives 0 and "Not counted: 1 account with no visit"; screenshots in
+//    gives 0 and "Not counted: 1 matching account with no visit"; screenshots in
 //    .shots/known-users/.
 // Everything made here is removed at the end (the S3 prefix of this run,
 // the temp workspace); the pool and its two users stay for the next run.
@@ -384,7 +384,7 @@ try {
   const text = await page.getByTestId("segments-size-a-text").first().innerText();
   const idle = await page.getByTestId("segments-size-a-no-visit").first().innerText();
   console.log(`page summary: ${text} / ${idle}`);
-  if (!/Not counted: 1 account with no visit/.test(idle)) fail(`page: no-visit line is "${idle}", want "Not counted: 1 account with no visit in this range"`);
+  if (!/Not counted: 1 matching account with no visit/.test(idle)) fail(`page: no-visit line is "${idle}", want "Not counted: 1 matching account with no visit in this range"`);
   await shot(page, "2-paid-not-signed-in");
   await page.close();
 } catch (e) {

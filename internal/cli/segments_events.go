@@ -128,8 +128,9 @@ func newSegmentsCountCmd() *cobra.Command {
 country, language, plan), sequence, signed_in; any one can carry
 "not": true. --scope people counts people: a signed-in user is one person
 on every browser. People in the range are the people with an event in it,
-so never more than visitors; the users of the app's user store with no
-visit in the range are counted apart, as "no visit" (ADR-041).
+as visitors are; the users of the app's user store with no visit in the
+range are counted apart, as "no visit" (ADR-041). Only a browser shared by
+two or more users gives more people than browsers.
 
 Examples:
   clavesa segments count --source map-events --scope people --days 30 \

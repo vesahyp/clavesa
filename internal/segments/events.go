@@ -520,7 +520,8 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 		// events in the range: "paid, not signed in for 30 days" is about
 		// exactly those (ADR-041). Such a unit is counted apart, as
 		// NoVisit, never as a person: people in a range are the people
-		// with an event in it, so there are never more than visitors.
+		// with an event in it, as visitors are. Only a browser shared by
+		// two or more users gives more people than visitors.
 		ids := make([]string, 0, len(ds.users))
 		for id := range ds.users {
 			if units[id] == nil {

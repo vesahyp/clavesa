@@ -12,6 +12,10 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.32.2] — 2026-12-14
+
+- **Segments: the no-visit line under a segment says the accounts match it.** Under a segment with conditions, such as "Plan is paid" and "Not signed in", the line is now "Not counted: N matching accounts with no visit in this range", so a size of 0 people no longer reads as an empty segment. The docs no longer say that people are never more than visitors: a browser shared by two or more accounts is one visitor and one person per account (ADR-041).
+
 ## [v2.32.1] — 2026-12-14
 
 - **Segments: People is never more than Visitors.** In scope People every user of the app's user store was counted as a person, also one with no visit in the range, so a site with 207 visitors and 85 mostly idle accounts showed 290 people. People in a range are now the people with a visit in it, as visitors are. A user with no visit still matches a segment such as "Plan is paid" and "Not signed in", and the page shows it apart: "Not counted: N accounts with no visit in this range" (`no_visit` in `clavesa segments count --json`). The steps, the next-step counts and the plan choices count people with a visit only (ADR-041, amended).

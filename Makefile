@@ -251,7 +251,7 @@ known-users-check: build ## ADR-041 end to end: a local test site signs in again
 	cd ui && npx playwright install chromium
 	node ui/scripts/known-users-check.mjs
 
-segment-people-check: build ## Segments on a real workspace: People is never more than Visitors over the last 30 days, on the page (iPhone 16) and in the API, with the accounts with no visit on their own line (ADR-041) → .shots/people-count/counts.json (WS_DIR=~/Repositories/omatienoo/analytics/clavesa, SOURCE=map-events, OUT, BASE_URL)
+segment-people-check: build ## Segments on a real workspace: People is not more than Visitors over the last 30 days, on the page (iPhone 16) and in the API, with the accounts with no visit on their own line, also under Plan is $$PLAN and Not signed in (ADR-041) → .shots/people-count/counts.json (WS_DIR=~/Repositories/omatienoo/analytics/clavesa, SOURCE=map-events, PLAN=paid, OUT, BASE_URL); HOSTED=1 checks https://ui.clavesa.dev/w/$$WS/segments as the check user in group all for the run only (WS=omatienoo-traffic, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/people-count-check.mjs
 

@@ -75,10 +75,11 @@ func TestPeopleScope(t *testing.T) {
 }
 
 // People in a range are the people with an event in it, as visitors
-// are: a user of the store with no visit adds no person, so there are
-// never more people than visitors. The users with no visit are counted
+// are: a user of the store with no visit adds no person, so people are
+// not more than visitors (only a shared browser can make them more,
+// TestPeopleSharedBrowser). The users with no visit are counted
 // apart, in NoVisit, for "paid, not signed in for 30 days".
-// Omatienoo, 2026-12-14: 207 visitors and 290 people, of which 85 were
+// Omatienoo, 2026-12-14: 207 visitors and 290 people, of which 84 were
 // store users with no visit.
 func TestPeopleNeverMoreThanVisitors(t *testing.T) {
 	ds := NewEventDataset(peopleEvents(), "", nil)
@@ -128,6 +129,29 @@ func TestPeopleNeverMoreThanVisitors(t *testing.T) {
 		if st.Visitors > all.Total.Visitors || st.Alone > all.Total.Visitors {
 			t.Errorf("step %+v: more than the %d people in the range", st, all.Total.Visitors)
 		}
+	}
+}
+
+// A browser shared by two users is one visitor and three people: each
+// user, and its anonymous hits (ADR-041 point 2). So people can be more
+// than visitors; the docs and the checks must not say "never".
+func TestPeopleSharedBrowser(t *testing.T) {
+	d := "2026-12-01"
+	ds := NewEventDataset([]Event{
+		{V: "b1", S: "s1", T: ts(d, 1), E: "auth", P: "/app", Pn: "A"},
+		{V: "b1", S: "s2", T: ts(d, 2), E: "auth", P: "/app", Pn: "B"},
+		{V: "b1", S: "s3", T: ts(d, 3), E: "pageview", P: "/"},
+	}, "", nil)
+	ds.SetUsers(map[string]string{"A": "free", "B": "free", "C": "paid"})
+	if got := size(t, ds, "visitors", EventSegment{}); got != 1 {
+		t.Errorf("visitors: %d, want 1", got)
+	}
+	r, err := ds.Evaluate(context.Background(), EventRequest{Start: d, End: d, Scope: "people", Segments: []EventSegment{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Total.Visitors != 3 || r.Total.NoVisit != 1 {
+		t.Errorf("people: %d, no visit %d, want 3 (A, B, b1) and 1 (C)", r.Total.Visitors, r.Total.NoVisit)
 	}
 }
 

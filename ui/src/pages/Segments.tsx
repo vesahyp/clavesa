@@ -372,7 +372,7 @@ function Line({
       </p>
       {people && noVisit > 0 && (
         <p data-testid={`${testId}-no-visit`} className="text-sm text-muted-foreground pointer-fine:text-xs">
-          Not counted: {count(noVisit)} {noVisit === 1 ? "account" : "accounts"} with no visit in this range
+          Not counted: {count(noVisit)} {narrowed ? "matching " : ""}{noVisit === 1 ? "account" : "accounts"} with no visit in this range
         </p>
       )}
     </>
