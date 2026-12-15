@@ -1,12 +1,16 @@
 // make segment-people-check: on a real workspace, the Segments page's
-// People count is not more than its Visitors count (ADR-041, amended
-// 2026-12-14). A person is one or more visitors linked by an account id;
-// only a browser shared by two or more accounts gives more people than
-// browsers, and omatienoo has too few of those to tip the total. So a
-// People count above Visitors there is a counting bug: omatienoo showed
-// 207 visitors and 290 people, the 84 accounts with no visit in the
-// range counted as people. On a site with many shared browsers this
-// check can fail with correct counts.
+// People count is the known users with a visit (ADR-041, amended
+// 2026-12-14 and 2026-12-15). A person is a signed-in user on all of
+// their browsers; a browser that never signed in is no person. Two
+// counting bugs it guards against, both seen on omatienoo:
+//   - People above Visitors: 207 visitors and 290 people, the 84
+//     accounts with no visit in the range counted as people. Only a
+//     browser shared by two or more accounts can make people more than
+//     visitors; on a site with many of those this part can fail with
+//     correct counts.
+//   - Anonymous browsers as people: 218 visitors and 217 people with 2
+//     signed-in accounts. People above MAX_PEOPLE (default 10, for
+//     omatienoo's handful of accounts that visit) fails.
 //
 // Starts `bin/clavesa ui --workspace <WS_DIR> --read-only` (or uses
 // BASE_URL, a server of that one workspace), opens
@@ -26,7 +30,8 @@
 // workspace omatienoo-traffic), WS (hosted, default omatienoo-traffic),
 // SOURCE (default map-events), OUT (default .shots/people-count/, with
 // HOSTED=1 .shots/people-count-hosted/), CLAVESA_BIN (default
-// bin/clavesa), PLAN (default paid), BASE_URL, WAIT_MS.
+// bin/clavesa), PLAN (default paid), MAX_PEOPLE (default 10), BASE_URL,
+// WAIT_MS.
 
 import { chromium, devices } from "playwright";
 import { execFileSync, spawn } from "node:child_process";
@@ -42,6 +47,7 @@ const WS_DIR = process.env.WS_DIR || `${homedir()}/Repositories/omatienoo/analyt
 const SOURCE = process.env.SOURCE || "map-events";
 const DAYS = 30;
 const PLAN = process.env.PLAN || "paid";
+const MAX_PEOPLE = Number(process.env.MAX_PEOPLE || 10);
 const HOSTED = process.env.HOSTED === "1";
 const WS = process.env.WS || "omatienoo-traffic";
 const PROFILE = process.env.PROFILE || "personal";
@@ -143,6 +149,7 @@ try {
   counts.api = { visitors: av.total.visitors, people: ap.total.visitors, no_visit: ap.total.no_visit ?? 0, range: ap.range };
   console.log(`API ${ap.range.start}..${ap.range.end}: ${av.total.visitors} visitors, ${ap.total.visitors} people, ${ap.total.no_visit ?? 0} accounts with no visit`);
   if (ap.total.visitors > av.total.visitors) fail(`API: ${ap.total.visitors} people > ${av.total.visitors} visitors`);
+  if (ap.total.visitors > MAX_PEOPLE) fail(`API: ${ap.total.visitors} people > MAX_PEOPLE ${MAX_PEOPLE}: are anonymous browsers counted as people?`);
 
   const ctx = await browser.newContext({ ...iphone, colorScheme: "dark", reducedMotion: "reduce" });
   if (tok) await plantSession(ctx, tok);
@@ -229,5 +236,5 @@ try {
 }
 counts.failures = failures;
 writeFileSync(`${OUT}counts.json`, JSON.stringify(counts, null, 2) + "\n");
-console.log(failures.length ? `${failures.length} failure(s); ${OUT}counts.json` : `PASS: people <= visitors; ${OUT}counts.json`);
+console.log(failures.length ? `${failures.length} failure(s); ${OUT}counts.json` : `PASS: people <= visitors and <= ${MAX_PEOPLE}; ${OUT}counts.json`);
 process.exit(failures.length ? 1 : 0);

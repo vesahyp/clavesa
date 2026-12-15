@@ -70,6 +70,16 @@ could not find a user who did not visit in the range at all.
    `no_visit` ("Not counted: N accounts with no visit in this range" on
    the page, "N matching accounts" under a segment with conditions).
    Counting them as people showed omatienoo 290 people for 207 visitors.
+   *Amended 2026-12-15:* a person is a known user only: a user id on the
+   events, or a user of the store. A browser that never signed in is a
+   visitor and never a person, although point 2 gives its rows the
+   browser id as `person_id` (those rows carry no `pn`, point 5). People
+   in a range are the known users with an event in it. Before this,
+   omatienoo showed 206 people with 1 linked account: 205 of them were
+   anonymous browsers. Vesa: "If people dont mean logged in users ... wtf
+   does people even mean here". People counts the signed-in users on all
+   their browsers and finds the users of the store who did not visit;
+   everyone else is under Visitors.
 7. **Two conditions.** `{"kind": "signed_in", "n": 1}`: at least n `auth`
    events in the range (and in the segment's When scope), with `not` for
    "not signed in". `attr` takes `field: "plan"`, the person's plan from

@@ -12,6 +12,10 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.32.3] — 2026-12-15
+
+- **Segments: People are known users only.** In scope People a browser that never signed in counted as a person, so a site with 218 visitors and 2 signed-in accounts showed 217 people. A person is now a known user: a user id on the events (a signed-in user on all of their browsers) or a user of the app's user store. Anonymous browsers are counted under Visitors only. The users of the store with no visit stay apart, under "Not counted: N accounts with no visit in this range" (ADR-041, amended).
+
 ## [v2.32.2] — 2026-12-14
 
 - **Segments: the no-visit line under a segment says the accounts match it.** Under a segment with conditions, such as "Plan is paid" and "Not signed in", the line is now "Not counted: N matching accounts with no visit in this range", so a size of 0 people no longer reads as an empty segment. The docs no longer say that people are never more than visitors: a browser shared by two or more accounts is one visitor and one person per account (ADR-041).

@@ -257,7 +257,7 @@ bin/clavesa segments map clavesa_<workspace>__analytics.events \
   --users-user user_id --users-plan plan
 ```
 
-On the Segments page (`bin/clavesa ui`, **Segments**) the switch **Visitors | People** now offers People. People counts the people with a visit in the range, so never more than Visitors. A user of `dim_user` with no visit in the range is not counted as a person, but a segment still finds it: **Plan is paid** and **Not signed in** over the last 30 days shows the paying customers who went quiet under "Not counted: N accounts with no visit in this range" (`no_visit` in the CLI's `--json`). From the CLI:
+On the Segments page (`bin/clavesa ui`, **Segments**) the switch **Visitors | People** now offers People. A person is a known user: a signed-in user on all of their browsers. A browser that never signed in is counted under Visitors only, never as a person. People counts the known users with a visit in the range. A user of `dim_user` with no visit in the range is not counted as a person, but a segment still finds it: **Plan is paid** and **Not signed in** over the last 30 days shows the paying customers who went quiet under "Not counted: N matching accounts with no visit in this range" (`no_visit` in the CLI's `--json`). From the CLI:
 
 ```bash
 bin/clavesa segments count --source map-events --scope people --days 30 \

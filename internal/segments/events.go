@@ -7,8 +7,9 @@ package segments
 // six kinds: came_from, pages, event, attr, sequence, signed_in. Every
 // condition is evaluated over a visitor's events in the range (scope
 // "visitors"), over one session's (scope "sessions"), or over a person's
-// (scope "people": a signed-in user on all browsers, plus the users of
-// the app's own user store with no events in the range). Nothing here
+// (scope "people": a known user on all browsers, plus the users of
+// the app's own user store with no events in the range; a browser that
+// never signed in is no person). Nothing here
 // becomes SQL.
 
 import (
@@ -46,16 +47,9 @@ type Event struct {
 	Lang    string            // browser language ("fi-FI", "en"), or "" (ADR-040)
 	Props   map[string]string // the event's properties (ADR-039)
 	// Pn is the person (keyed): the signed-in user the event belongs to,
-	// "" when it is anonymous, then the person is the visitor (ADR-041).
+	// "" when it is anonymous. An anonymous event belongs to no person,
+	// only to its visitor (ADR-041, amended 2026-12-15).
 	Pn string
-}
-
-// Person is the person of e: its user, else its visitor.
-func (e *Event) Person() string {
-	if e.Pn != "" {
-		return e.Pn
-	}
-	return e.V
 }
 
 // AuthEvent is the tracker's sign-in event: setAuthId sends one on each
@@ -488,7 +482,13 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 		}
 		who := e.V
 		if scope == "people" {
-			who = e.Person()
+			// A person is a known user: an event with no user is a
+			// browser that never signed in, a visitor and no person
+			// (ADR-041, amended 2026-12-15).
+			if e.Pn == "" {
+				continue
+			}
+			who = e.Pn
 		}
 		if _, ok := firstDay[who]; !ok {
 			firstDay[who] = d

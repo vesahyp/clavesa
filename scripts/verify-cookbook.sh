@@ -1425,12 +1425,14 @@ PY
   idle="$(jq -r '.total.no_visit // 0' <<<"$out")"
   quiet="$(jq -r '.segments[0].visitors' <<<"$out")"
   quiet_idle="$(jq -r '.segments[0].no_visit // 0' <<<"$out")"
-  # People in a range are the people with an event in it, never more than
-  # the visitors; user-c, with no events, is counted apart (no_visit).
-  if [[ "$total" == "5" && "$idle" == "1" ]]; then
-    pass "people in 30 days = 5 (user-a, user-b, u2, u3, u5), 1 with no visit (user-c)"
+  # People in a range are the known users with an event in it; the
+  # anonymous browsers u2, u3 and u5's anonymous hit are visitors, no
+  # people (ADR-041, amended 2026-12-15). user-c, with no events, is
+  # counted apart (no_visit).
+  if [[ "$total" == "2" && "$idle" == "1" ]]; then
+    pass "people in 30 days = 2 (user-a, user-b), 1 with no visit (user-c)"
   else
-    fail "people in 30 days: expected 5 and 1 with no visit, got '$total' and '$idle'"
+    fail "people in 30 days: expected 2 and 1 with no visit, got '$total' and '$idle'"
   fi
   if [[ "$quiet" == "0" && "$quiet_idle" == "1" ]]; then
     pass "paid and not signed in for 30 days = user-c, as a user with no visit"

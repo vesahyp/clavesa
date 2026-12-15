@@ -39,13 +39,14 @@ func TestPeopleScope(t *testing.T) {
 		t.Fatal("HasPeople: false")
 	}
 	all := EventSegment{}
-	// Visitors: four browsers. People: A, B, the anonymous b3 and b4. C
-	// has no visit in the range, so C is no person of it (NoVisit).
+	// Visitors: four browsers. People: the known users A and B; the
+	// anonymous hits of b3 and b4 are no person. C has no visit in the
+	// range, so C is no person of it (NoVisit).
 	if got := size(t, ds, "visitors", all); got != 4 {
 		t.Errorf("visitors: %d, want 4", got)
 	}
-	if got := size(t, ds, "people", all); got != 4 {
-		t.Errorf("people: %d, want 4 (A, B, b3, b4)", got)
+	if got := size(t, ds, "people", all); got != 2 {
+		t.Errorf("people: %d, want 2 (A, B)", got)
 	}
 	paid := EventCondition{Kind: "attr", Field: PlanField, Values: []string{"paid"}}
 	if got := size(t, ds, "people", EventSegment{Conditions: []EventCondition{paid}}); got != 1 {
@@ -74,9 +75,9 @@ func TestPeopleScope(t *testing.T) {
 	}
 }
 
-// People in a range are the people with an event in it, as visitors
-// are: a user of the store with no visit adds no person, so people are
-// not more than visitors (only a shared browser can make them more,
+// People in a range are the known users with an event in it: a user of
+// the store with no visit adds no person, so people are not more than
+// visitors (only a shared browser can make them more,
 // TestPeopleSharedBrowser). The users with no visit are counted
 // apart, in NoVisit, for "paid, not signed in for 30 days".
 // Omatienoo, 2026-12-14: 207 visitors and 290 people, of which 84 were
@@ -101,10 +102,9 @@ func TestPeopleNeverMoreThanVisitors(t *testing.T) {
 	if all.Total.Visitors > vis {
 		t.Fatalf("people %d > visitors %d", all.Total.Visitors, vis)
 	}
-	// A, B, and the anonymous b3 and b4; C and the 20 idle users have
-	// no visit.
-	if all.Total.Visitors != 4 || all.Segments[0].Visitors != 4 {
-		t.Errorf("people: total %d, segment %d, want 4", all.Total.Visitors, all.Segments[0].Visitors)
+	// A and B; C and the 20 idle users have no visit.
+	if all.Total.Visitors != 2 || all.Segments[0].Visitors != 2 {
+		t.Errorf("people: total %d, segment %d, want 2", all.Total.Visitors, all.Segments[0].Visitors)
 	}
 	if all.Total.NoVisit != 21 {
 		t.Errorf("no visit: %d, want 21 (C and 20 idle)", all.Total.NoVisit)
@@ -132,9 +132,58 @@ func TestPeopleNeverMoreThanVisitors(t *testing.T) {
 	}
 }
 
-// A browser shared by two users is one visitor and three people: each
-// user, and its anonymous hits (ADR-041 point 2). So people can be more
-// than visitors; the docs and the checks must not say "never".
+// People are known users only (ADR-041, amended 2026-12-15): a browser
+// that never signed in is a visitor, never a person. Omatienoo,
+// 2026-12-14: 207 visitors and 1 linked account showed 206 people, 205
+// of them anonymous browsers.
+func TestPeopleAreKnownUsers(t *testing.T) {
+	d := "2026-12-01"
+	evs := []Event{
+		{V: "phone", S: "u1", T: ts(d, 1), E: "auth", P: "/app", Pn: "A"},
+		{V: "phone", S: "u2", T: ts(d, 2), E: "pageview", P: "/", Pn: "A"},
+		{V: "laptop", S: "u3", T: ts(d, 3), E: "pageview", P: "/", Pn: "A"},
+	}
+	for i := 0; i < 50; i++ {
+		v := fmt.Sprintf("anon%02d", i)
+		evs = append(evs, Event{V: v, S: "s" + v, T: ts(d, 4), E: "pageview", P: "/"})
+	}
+	ds := NewEventDataset(evs, "", nil)
+	ds.SetUsers(map[string]string{"A": "paid", "B": "paid", "C": "free"})
+	eval := func(scope string, seg EventSegment) EventSize {
+		t.Helper()
+		r, err := ds.Evaluate(context.Background(), EventRequest{Start: d, End: d, Scope: scope, Next: true, Segments: []EventSegment{seg}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Segments[0]
+	}
+	if got := eval("visitors", EventSegment{}).Visitors; got != 52 {
+		t.Errorf("visitors: %d, want 52 (phone, laptop, 50 anonymous)", got)
+	}
+	all := eval("people", EventSegment{})
+	if all.Visitors != 1 || all.NoVisit != 2 {
+		t.Errorf("people: %d, no visit %d, want 1 (A on two browsers) and 2 (B, C)", all.Visitors, all.NoVisit)
+	}
+	for _, day := range all.Daily {
+		if day.Visitors > 1 {
+			t.Errorf("daily %s: %d people, want at most 1", day.Day, day.Visitors)
+		}
+	}
+	for _, c := range all.Next {
+		if c.Visitors > 1 {
+			t.Errorf("next %+v: %d people, want at most 1", c.Condition, c.Visitors)
+		}
+	}
+	// Not signed in: no anonymous browser, only the idle accounts.
+	quiet := eval("people", EventSegment{Conditions: []EventCondition{{Kind: "signed_in", Not: true}}})
+	if quiet.Visitors != 0 || quiet.NoVisit != 2 {
+		t.Errorf("not signed in: %d people, %d with no visit, want 0 and 2", quiet.Visitors, quiet.NoVisit)
+	}
+}
+
+// A browser shared by two users is one visitor and two people; its
+// anonymous hits are no person (TestPeopleAreKnownUsers). So people can
+// be more than visitors; the docs and the checks must not say "never".
 func TestPeopleSharedBrowser(t *testing.T) {
 	d := "2026-12-01"
 	ds := NewEventDataset([]Event{
@@ -150,8 +199,8 @@ func TestPeopleSharedBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Total.Visitors != 3 || r.Total.NoVisit != 1 {
-		t.Errorf("people: %d, no visit %d, want 3 (A, B, b1) and 1 (C)", r.Total.Visitors, r.Total.NoVisit)
+	if r.Total.Visitors != 2 || r.Total.NoVisit != 1 {
+		t.Errorf("people: %d, no visit %d, want 2 (A, B) and 1 (C)", r.Total.Visitors, r.Total.NoVisit)
 	}
 }
 
@@ -169,9 +218,11 @@ func TestPeopleChoicesAndNext(t *testing.T) {
 	if plans["paid"] != 1 || plans["free"] != 1 || len(plans) != 2 {
 		t.Errorf("choices.plans: %v", r.Choices.Plans)
 	}
-	if r.Total.Visitors != 4 || r.Total.NoVisit != 1 {
-		t.Errorf("total people: %d, no visit %d, want 4 and 1 (C)", r.Total.Visitors, r.Total.NoVisit)
+	if r.Total.Visitors != 2 || r.Total.NoVisit != 1 {
+		t.Errorf("total people: %d, no visit %d, want 2 (A, B) and 1 (C)", r.Total.Visitors, r.Total.NoVisit)
 	}
+	// A and B both signed in, so Signed in narrows nothing and is not
+	// offered; the sign-in is never offered as a plain event either.
 	var signed, plan, authEvent bool
 	for _, c := range r.Segments[0].Next {
 		if c.Condition == nil {
@@ -179,15 +230,15 @@ func TestPeopleChoicesAndNext(t *testing.T) {
 		}
 		switch {
 		case c.Condition.Kind == "signed_in":
-			signed = c.Visitors == 2
+			signed = true
 		case c.Condition.Kind == "attr" && c.Condition.Field == PlanField && c.Condition.Values[0] == "paid":
 			plan = c.Visitors == 1
 		case c.Condition.Kind == "event" && c.Condition.Name == AuthEvent:
 			authEvent = true
 		}
 	}
-	if !signed || !plan || authEvent {
-		t.Errorf("next: signed in (2) %v, plan paid (1) %v, auth as a plain event %v: %+v", signed, plan, authEvent, r.Segments[0].Next)
+	if signed || !plan || authEvent {
+		t.Errorf("next: signed in %v, plan paid (1) %v, auth as a plain event %v: %+v", signed, plan, authEvent, r.Segments[0].Next)
 	}
 }
 
@@ -201,11 +252,11 @@ func TestPeopleValidation(t *testing.T) {
 	if err := ValidateEventRequest(EventRequest{Scope: "persons"}); err == nil {
 		t.Error("scope persons passed")
 	}
-	// No user store: the plan matches nobody, the people are the persons
-	// of the events.
+	// No user store: the plan matches nobody, the people are the known
+	// users of the events.
 	ds := NewEventDataset(peopleEvents(), "", nil)
-	if got := size(t, ds, "people", EventSegment{}); got != 4 {
-		t.Errorf("people with no users: %d, want 4 (A, B, b3, b4)", got)
+	if got := size(t, ds, "people", EventSegment{}); got != 2 {
+		t.Errorf("people with no users: %d, want 2 (A, B)", got)
 	}
 	plain := NewEventDataset(exampleEvents(), "", nil)
 	if plain.HasPeople() {
@@ -216,11 +267,11 @@ func TestPeopleValidation(t *testing.T) {
 func TestParseEventRowPerson(t *testing.T) {
 	row := []string{"d", "v", "s", "1", "auth", "/", "", "", "", "", "fi", "p1"}
 	e, _, ok := ParseEventRow(row)
-	if !ok || e.Pn != "p1" || e.Person() != "p1" {
+	if !ok || e.Pn != "p1" {
 		t.Errorf("row with pn: %+v", e)
 	}
 	e, _, _ = ParseEventRow(row[:11])
-	if e.Pn != "" || e.Person() != "v" {
+	if e.Pn != "" {
 		t.Errorf("row without pn: %+v", e)
 	}
 }

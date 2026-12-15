@@ -20,8 +20,8 @@
 //    dim_identity, the users source and dim_user. `pipeline run`.
 // 4. Asserts: A is one person on 3 browsers; the phone's guest hits are A's;
 //    the shared browser's hits with no aid stay anonymous; dim_identity has
-//    4 rows; people in 30 days are 3 (A, B, the shared browser), not
-//    more than the 3 visitors, and C, with no visit, is counted apart
+//    4 rows; people in 30 days are 2 (A, B: the shared browser's
+//    anonymous hits are no person), and C, with no visit, is counted apart
 //    (no_visit 1); "plan is paid and not signed in" is 0 people and C as
 //    1 with no visit, by the CLI and by the API.
 // 5. The Segments page on an iPhone 16: People, Plan is paid, Not signed in
@@ -340,7 +340,7 @@ try {
   const quiet = { conditions: [{ kind: "attr", field: "plan", values: ["paid"] }, { kind: "signed_in", not: true }] };
   const cli = JSON.parse(run(["segments", "count", "--source", "map-events", "--scope", "people", "--days", "30", "--segment", JSON.stringify(quiet), "--json", ...w], ws, env));
   console.log(`CLI: ${cli.total.visitors} people (${cli.total.no_visit ?? 0} with no visit), paid and not signed in ${cli.segments[0].visitors} (${cli.segments[0].no_visit ?? 0} with no visit)`);
-  if (cli.total.visitors !== 3 || cli.total.no_visit !== 1) fail(`CLI: ${cli.total.visitors} people in 30 days, ${cli.total.no_visit} with no visit; want 3 (A, B, the shared browser) and 1 (C)`);
+  if (cli.total.visitors !== 2 || cli.total.no_visit !== 1) fail(`CLI: ${cli.total.visitors} people in 30 days, ${cli.total.no_visit} with no visit; want 2 (A, B) and 1 (C)`);
   if (cli.segments[0].visitors !== 0 || cli.segments[0].no_visit !== 1) fail(`CLI: paid and not signed in is ${cli.segments[0].visitors}, ${cli.segments[0].no_visit} with no visit; want 0 and 1 (C)`);
   const vis = JSON.parse(run(["segments", "count", "--source", "map-events", "--days", "30", "--json", ...w], ws, env));
   if (vis.total.visitors !== 3) fail(`CLI: ${vis.total.visitors} visitors, want 3 browsers`);
@@ -353,8 +353,8 @@ try {
   const src = ((await (await api("/segments/sources")).json()).events || []).find((s) => s.slug === "map-events");
   if (!src?.people || !src?.plans) fail(`the source does not say people and plans: ${JSON.stringify(src)}`);
   const q = await (await api("/segments/query", { v: 2, source: "map-events", days: 30, scope: "people", segments: [{ match: "all", ...quiet }] })).json();
-  if (q.total?.visitors !== 3 || q.segments?.[0]?.visitors !== 0 || q.segments?.[0]?.no_visit !== 1)
-    fail(`API: ${q.total?.visitors} people, segment ${q.segments?.[0]?.visitors} (${q.segments?.[0]?.no_visit} with no visit); want 3, 0 and 1`);
+  if (q.total?.visitors !== 2 || q.segments?.[0]?.visitors !== 0 || q.segments?.[0]?.no_visit !== 1)
+    fail(`API: ${q.total?.visitors} people, segment ${q.segments?.[0]?.visitors} (${q.segments?.[0]?.no_visit} with no visit); want 2, 0 and 1`);
 
   const pageCtx = await browser.newContext({ ...iphone, colorScheme: "dark", reducedMotion: "reduce" });
   const page = await pageCtx.newPage();
@@ -364,7 +364,7 @@ try {
   await page.goto(`${base}/w/${wsName}/segments?source=map-events`, { waitUntil: "domcontentloaded" });
   await page.getByTestId("segments-size-a").waitFor({ timeout: WAIT_MS });
   await page.getByTestId("segments-scope-people").click();
-  await waitSize(page, 3, "all people");
+  await waitSize(page, 2, "all people");
   await shot(page, "1-people");
 
   const sheetKind = async (label) => {
