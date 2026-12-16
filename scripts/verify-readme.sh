@@ -35,7 +35,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="$REPO_ROOT/bin/clavesa"
+BIN="${CLAVESA_BIN:-$REPO_ROOT/bin/clavesa}"
 
 # ---------------------------------------------------------------------------
 # Config — names are the README's, verbatim. The catalog/schema constants
@@ -430,7 +430,7 @@ WORK="$(mktemp -d /tmp/clavesa-verify-readme.XXXX)"
 # developer's real run history (~/.local/state/clavesa/runs).
 export CLAVESA_RUN_HISTORY_DIR="$WORK/run-history"
 # Snapshot the binary into the workdir and run THAT copy: anything rewriting
-# bin/clavesa mid-walkthrough (e.g. the parallel test-cli gate under
+# the dev binary mid-walkthrough (e.g. the parallel test-cli gate under
 # `make release-gates` running build-bin) must not yank the binary out from
 # under a multi-minute run already in flight.
 cp "$BIN" "$WORK/clavesa"

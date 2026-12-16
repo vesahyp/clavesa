@@ -9,6 +9,7 @@ user-agent rules, and the real phones that must stay people.
 Run with: python3 tests/runner/test_clavesa_bots.py
 """
 
+import importlib.util
 import sys
 import unittest
 from pathlib import Path
@@ -17,6 +18,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "runner"))
 
 import clavesa_bots as cb  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("datacenter_ranges", REPO / "scripts" / "datacenter-ranges.py")
+dr = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(dr)
 
 # Real browsers: Vesa's iPhone (Safari 27 freezes the OS token at 18_x),
 # a desktop Chrome, a Firefox, an Android Chrome.
@@ -61,9 +66,14 @@ class UserAgent(unittest.TestCase):
         self.assertEqual(cb.ua_bot_name(ua), "")
         self.assertEqual(cb.ua_bot_name(ua, ("tennis-courts-check",)), "headless browser")
 
-    def test_old_chrome(self):
+    def test_old_chrome_needs_a_datacenter_ip(self):
+        # An old kiosk or a locked-down work machine is a person; the same
+        # agent from a hosting range is the launch-day scanner.
         ua = CHROME.replace("Chrome/153.0.0.0", "Chrome/79.0.3945.79")
-        self.assertEqual(cb.ua_bot_name(ua), "old browser")
+        self.assertEqual(cb.ua_bot_name(ua), "")
+        self.assertEqual(cb.bot_name(ua, TELIA), "")
+        self.assertEqual(cb.ua_bot_name(ua, datacenter=True), "old browser")
+        self.assertEqual(cb.bot_name(ua, "205.169.39.168"), "old browser")
 
     def test_playwright_iphone_descriptor(self):
         # iPhone 13 descriptor: iOS 15 with the bundled WebKit's Safari 27.
@@ -80,18 +90,38 @@ class UserAgent(unittest.TestCase):
         self.assertEqual(cb.ua_bot_name("b'Mozilla/5.0 (X11; Linux x86_64)'"), "HTTP library")
 
 
+# Consumer VPN exits in hosting ranges: Mullvad, Opera VPN, Google One VPN.
+VPNS = ("185.65.134.1", "185.26.180.1", "34.0.0.1")
+# iCloud Private Relay egress on Akamai, from Apple's egress list.
+RELAY = ("172.225.10.1", "172.224.226.1", "172.226.0.1", "140.248.0.1", "146.75.128.1")
+SAFARI_26 = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1")
+
+
 class ClientIP(unittest.TestCase):
-    def test_launch_day_scanners(self):
+    def test_launch_day_scanners_are_datacenter(self):
         # GCP, AWS and hosting ranges, normal browser agents.
         for ip in ("34.123.170.104", "34.72.176.129", "34.213.36.153", "54.70.53.60",
                    "35.253.235.55", "104.197.69.115", "23.27.145.175", "152.39.228.114",
-                   "103.4.250.10", "172.111.15.2"):
+                   "103.4.250.10", "172.111.15.2", "205.169.39.21", "142.111.99.39"):
             self.assertTrue(cb.is_datacenter(ip), ip)
-            self.assertEqual(cb.bot_name(CHROME, ip), "datacenter", ip)
+            self.assertEqual(cb.classify(CHROME, ip), ("", True), ip)
 
-    def test_curated_ranges(self):
-        self.assertEqual(cb.bot_name(CHROME, "205.169.39.21"), "Scanner")
-        self.assertEqual(cb.bot_name(CHROME, "142.111.99.39"), "datacenter")
+    def test_icloud_private_relay_is_not_datacenter(self):
+        for ip in RELAY:
+            self.assertFalse(cb.is_datacenter(ip), ip)
+            self.assertEqual(cb.bot_name(SAFARI_26, ip), "", ip)
+
+    def test_a_datacenter_ip_alone_is_only_evidence_per_hit(self):
+        # classify gives the hit's own evidence; the session decides.
+        for ip in VPNS:
+            self.assertTrue(cb.is_datacenter(ip), ip)
+            self.assertEqual(cb.classify(CHROME, ip), ("", True), ip)
+
+    def test_one_hit_without_a_session_keeps_the_v2_34_0_rule(self):
+        # bot_name() sees one hit and no session: a datacenter IP is a bot.
+        for ip in VPNS + ("34.123.170.104",):
+            self.assertEqual(cb.bot_name(CHROME, ip), "datacenter", ip)
 
     def test_ipv6_hoster(self):
         self.assertTrue(cb.is_datacenter("2a01:4f8:c17:1234::1"))  # Hetzner
@@ -107,6 +137,11 @@ class ClientIP(unittest.TestCase):
             self.assertFalse(cb.is_datacenter(ip), ip)
             self.assertEqual(cb.bot_name(IPHONE, ip), "")
 
+    def test_automation_ua_is_a_bot_from_any_ip(self):
+        ua = CHROME.replace("Chrome/153", "HeadlessChrome/149")
+        for ip in (TELIA, HOME_V6, "34.123.170.104"):
+            self.assertEqual(cb.bot_name(ua, ip), "headless browser", ip)
+
     def test_user_agent_name_wins(self):
         ua = "Mozilla/5.0 (compatible; Googlebot/2.1)"
         self.assertEqual(cb.bot_name(ua, "34.123.170.104"), "Googlebot")
@@ -116,6 +151,50 @@ class ClientIP(unittest.TestCase):
         with open(cb.RANGES_V4) as f:
             lines = [l for l in f if l.strip() and not l.startswith("#")]
         self.assertGreater(len(lines), 10000)
+
+
+class Session(unittest.TestCase):
+    """The second signal for a datacenter IP (flag_bots runs it per session)."""
+
+    def test_scanner_shape(self):
+        # Launch day: one page view, the tracker's passive events, no input.
+        self.assertTrue(cb.session_is_bot(True, 1, 0))
+        self.assertTrue(cb.session_is_bot(True, 0, 0))  # vitals only
+
+    def test_vpn_reader_is_a_person(self):
+        # Several pages, or one page with a click or a scroll.
+        self.assertFalse(cb.session_is_bot(True, 3, 0))
+        self.assertFalse(cb.session_is_bot(True, 1, 2))
+
+    def test_home_network_is_a_person(self):
+        self.assertFalse(cb.session_is_bot(False, 1, 0))
+
+
+class RangeScript(unittest.TestCase):
+    """scripts/datacenter-ranges.py: the Apple cut and the guards."""
+
+    def test_subtract(self):
+        self.assertEqual(dr.subtract([[0, 99]], [[10, 19], [50, 59]]), [[0, 9], [20, 49], [60, 99]])
+        self.assertEqual(dr.subtract([[0, 9], [20, 29]], [[5, 24]]), [[0, 4], [25, 29]])
+        self.assertEqual(dr.subtract([[0, 9]], [[0, 9]]), [])
+        self.assertEqual(dr.subtract([[0, 9]], []), [[0, 9]])
+
+    def test_relay_cidr_is_cut(self):
+        dc = dr.merge(dr.v4_ranges(["172.224.0.0/12"]))
+        relay = dr.merge(dr.v4_ranges(["172.225.10.0/24", "2a02:26f7::/48"]))
+        out = dr.subtract(dc, relay)
+        x = int(__import__("ipaddress").ip_address("172.225.10.1"))
+        self.assertFalse(any(s <= x <= e for s, e in out))
+        self.assertEqual(sum(e - s + 1 for s, e in out), 2**20 - 256)
+
+    def test_refuses_a_list_too_wide(self):
+        # 1000 ranges that cover 16% of IPv4.
+        step = 2**32 // 1000
+        wide = [[i * step, i * step + int(step * 0.16)] for i in range(1000)]
+        self.assertIn("over 15%", dr.check(wide))
+        narrow = [[i * step, i * step + int(step * 0.05)] for i in range(1000)]
+        self.assertEqual(dr.check(narrow), "")
+        self.assertIn("only", dr.check(narrow[:10]))
 
 
 if __name__ == "__main__":

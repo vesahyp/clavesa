@@ -1655,12 +1655,15 @@ func (s *Service) runPipelineBundle(ctx context.Context, image, pipelineDir, wor
 	// cmd.Start to that byte is the `container` phase (docker create + start
 	// + JVM exec, before the runner says anything).
 	firstOut := &firstByte{}
+	// Warnings the user must see also go to the CLI's stderr (runnerwarn.go):
+	// the nightly jobs keep the CLI output, not the bundle log.
+	warnEcho := newWarningEcho(os.Stderr)
 	if bundleLog != nil {
 		defer bundleLog.Close()
 		bundleTS = observability.NewTimestampedLogWriter(bundleLog)
-		cmd.Stderr = firstOut.writer(io.MultiWriter(&stderrBuf, bundleTS))
+		cmd.Stderr = firstOut.writer(io.MultiWriter(&stderrBuf, bundleTS, warnEcho))
 	} else {
-		cmd.Stderr = firstOut.writer(&stderrBuf)
+		cmd.Stderr = firstOut.writer(io.MultiWriter(&stderrBuf, warnEcho))
 	}
 
 	startedAt := time.Now()
@@ -1688,6 +1691,7 @@ func (s *Service) runPipelineBundle(ctx context.Context, image, pipelineDir, wor
 		finalResp = msg
 	}
 	waitErr := cmd.Wait()
+	_ = warnEcho.Close()
 	run := &bundleRun{
 		Response:    finalResp,
 		ContainerMs: firstOut.msSince(startedAt),

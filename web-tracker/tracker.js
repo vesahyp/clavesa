@@ -43,7 +43,10 @@
   // A site's own headless runs (a prerender, screenshots, an end-to-end test)
   // set window.__PRERENDER__ in an init script, and the tracker is off for
   // them whatever the site's config says: no site needs its own check.
-  if (window.__PRERENDER__) config.enabled = false;
+  // Only the boolean true counts: an element with id="__PRERENDER__" is
+  // also window.__PRERENDER__, and a page must not switch tracking off by
+  // having one.
+  if (window.__PRERENDER__ === true) config.enabled = false;
 
   // The signed-in identity, when the site hands one over (see setAuthId). Null
   // for every visit that never signs in, which is most of them.

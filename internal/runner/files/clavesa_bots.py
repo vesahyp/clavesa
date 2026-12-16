@@ -5,12 +5,33 @@ every row gets three columns:
 
   bot_name       '' for a person, else what the request is: a named
                  crawler ("Googlebot"), "headless browser", "old browser",
-                 "no user agent", "HTTP library", "Scanner" or "datacenter"
+                 "no user agent", "HTTP library", "Scanner" (a scanner
+                 that names itself) or "datacenter"
   is_bot         bot_name != ''
   is_datacenter  the client IP is in a hosting or cloud range
 
 Bots are flagged, never dropped: a human number filters on NOT is_bot, and
 the crawler story stays visible.
+
+A datacenter IP is a bot by itself only when the caller gives no session.
+Consumer VPNs (Mullvad, Opera VPN, Google One VPN) and corporate proxies
+egress from hosting ranges, and the people behind them are real, so a
+caller that passes session= and event= gets the second-signal rule: a
+datacenter IP is a bot only with
+
+  - an old browser (Chrome below 100) from that IP, or
+  - a session that saw at most one page view and sent no interaction
+    event (click, scroll, inp, email_click, plus the site's own
+    interaction_events). That is the scanner shape: tennis' launch-day
+    scanners loaded one page each in same-minute bursts and did nothing.
+
+Without the session columns (raw log lines, or one hit in bot_name()) the
+v2.34.0 rule stays: a datacenter IP alone makes a bot, and flag_bots
+writes one warning line that names the fix. So no caller loses its
+scanner flags when its runner moves to this version.
+
+An automation user agent (headless, Playwright, a named crawler) is a bot
+on its own, from any IP.
 
 The rules come from the sites that learned them:
 
@@ -45,6 +66,7 @@ import bisect
 import ipaddress
 import os
 import re
+import sys
 from urllib.parse import unquote
 
 RANGES_V4 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clavesa_bots_ranges_v4.txt")
@@ -95,8 +117,9 @@ NAMED_BOTS = (
     ("curl/", "HTTP library"),
 )
 
-# Chrome older than this has been out of support for years: a person does not
-# browse with it, a scraper that copied an old string does.
+# Chrome older than this has been out of support for years. A scraper that
+# copied an old string sends it, but so does an old kiosk or a locked-down
+# work machine, so it counts only from a datacenter IP.
 OLD_CHROME_BELOW = 100
 _CHROME_RE = re.compile(r"Chrome/(\d+)")
 
@@ -122,19 +145,30 @@ DATACENTER_V6 = (
     "2600:1900::/28",  # Google Cloud
 )
 
-# Ranges the generated list misses, each with what it is and where it was seen.
+# Ranges the generated list misses, each with where it was seen. Like the
+# list, they are evidence that needs a second signal.
 EXTRA_V4 = (
     # CenturyLink block a scanner runs from: old Chrome agents, one page view
     # each, three sessions within two minutes (tennis, 2026-11-16 19:14).
-    ("205.169.39.0/24", "Scanner"),
+    "205.169.39.0/24",
     # Ace Data Centers II: in the same burst (tennis, 2026-11-16 19:15).
-    ("142.111.0.0/16", "datacenter"),
+    "142.111.0.0/16",
 )
+
+# The tracker's events that only a person causes: a click, a scroll past a
+# depth mark, an interaction latency (INP is reported only after input), a
+# mailto click. A site adds its own in flag_bots(interaction_events=...).
+INTERACTION_EVENTS = ("click", "scroll", "inp", "email_click")
+
+SESSION_WARNING = (
+    "[clavesa] WARNING clavesa_bots: flag_bots ran without session= and event=, so every "
+    "hit from a datacenter IP is a bot, VPN and corporate-proxy readers too. Fix: pass "
+    "session=<session id column> and event=<event name column> (ADR-043, v2.34.1).")
 
 _v4_starts: list[int] | None = None
 _v4_ends: list[int] = []
 _v6: list[tuple[int, int]] = []
-_extra: list[tuple[int, int, str]] = []
+_extra: list[tuple[int, int]] = []
 _crawler = None
 _crawler_tried = False
 
@@ -158,35 +192,27 @@ def _load() -> None:
     _v4_ends = ends
     _v6 = [(int(n.network_address), int(n.broadcast_address))
            for n in (ipaddress.ip_network(c, strict=False) for c in DATACENTER_V6)]
-    _extra = [(int(n.network_address), int(n.broadcast_address), name)
-              for n, name in ((ipaddress.ip_network(c), name) for c, name in EXTRA_V4)]
+    _extra = [(int(n.network_address), int(n.broadcast_address))
+              for n in (ipaddress.ip_network(c) for c in EXTRA_V4)]
     _v4_starts = starts
-
-
-def _ip_kind(ip: str | None) -> str:
-    """'' for an IP outside every list, else the bot name its range gives."""
-    if not ip or ip == "-":
-        return ""
-    try:
-        addr = ipaddress.ip_address(ip.strip())
-    except ValueError:
-        return ""
-    _load()
-    x = int(addr)
-    if addr.version == 4:
-        for start, end, name in _extra:
-            if start <= x <= end:
-                return name
-        i = bisect.bisect_right(_v4_starts, x) - 1
-        if i >= 0 and x <= _v4_ends[i]:
-            return "datacenter"
-        return ""
-    return "datacenter" if any(s <= x <= e for s, e in _v6) else ""
 
 
 def is_datacenter(ip: str | None) -> bool:
     """The client IP is in a hosting, cloud or known scanner range."""
-    return _ip_kind(ip) != ""
+    if not ip or ip == "-":
+        return False
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return False
+    _load()
+    x = int(addr)
+    if addr.version == 4:
+        if any(s <= x <= e for s, e in _extra):
+            return True
+        i = bisect.bisect_right(_v4_starts, x) - 1
+        return i >= 0 and x <= _v4_ends[i]
+    return any(s <= x <= e for s, e in _v6)
 
 
 def _crawlerdetect():
@@ -216,8 +242,9 @@ def _automation_ua(ua: str) -> bool:
     return False
 
 
-def ua_bot_name(ua: str | None, extra_tokens: tuple[str, ...] = ()) -> str:
-    """What the user agent says the client is: '' for a browser."""
+def ua_bot_name(ua: str | None, extra_tokens: tuple[str, ...] = (), datacenter: bool = False) -> str:
+    """What the user agent says the client is: '' for a browser. An old
+    Chrome is a bot only when datacenter says the IP is a hosting one."""
     if not ua or ua == "-":
         return "no user agent"
     ua = unquote(ua) if "%" in ua else ua
@@ -231,7 +258,7 @@ def ua_bot_name(ua: str | None, extra_tokens: tuple[str, ...] = ()) -> str:
     if any(t in low for t in AUTOMATION_TOKENS) or any(t.lower() in low for t in extra_tokens if t):
         return "headless browser"
     m = _CHROME_RE.search(ua)
-    if m and int(m.group(1)) < OLD_CHROME_BELOW:
+    if m and int(m.group(1)) < OLD_CHROME_BELOW and datacenter:
         return "old browser"
     cd = _crawlerdetect()
     if cd is not None:
@@ -245,25 +272,74 @@ def ua_bot_name(ua: str | None, extra_tokens: tuple[str, ...] = ()) -> str:
     return ""
 
 
+def classify(ua: str | None, ip: str | None = None, extra_tokens: tuple[str, ...] = ()) -> tuple[str, bool]:
+    """One hit: (the bot_name the user agent gives, with an old Chrome
+    counted only from a datacenter IP; is_datacenter). A datacenter IP
+    alone gives ''; the caller decides with or without a session."""
+    dc = is_datacenter(ip)
+    return ua_bot_name(ua, extra_tokens, dc), dc
+
+
 def bot_name(ua: str | None, ip: str | None = None, extra_tokens: tuple[str, ...] = ()) -> str:
-    """'' for a person, else what the request is. The user agent's name wins
-    over the IP's, so a crawler in a cloud keeps its own name."""
-    return ua_bot_name(ua, extra_tokens) or _ip_kind(ip)
+    """'' for a person, else what one hit is. A single hit has no session,
+    so a datacenter IP alone makes a bot here (the v2.34.0 rule)."""
+    name, dc = classify(ua, ip, extra_tokens)
+    return name or ("datacenter" if dc else "")
 
 
-def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", extra_tokens: tuple[str, ...] = ()):
-    """df plus bot_name, is_bot and is_datacenter, from its user-agent and
-    client-IP columns. ip=None for a pipeline that has no IP column: the
-    user-agent rules still apply. The IP column is the caller's to drop."""
+def session_is_bot(datacenter: bool, pageviews: int, interactions: int) -> bool:
+    """The second signal for a datacenter IP: the session saw at most one
+    page and did nothing on it."""
+    return bool(datacenter) and pageviews <= 1 and interactions == 0
+
+
+def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None = None,
+              event: str | None = None, extra_tokens: tuple[str, ...] = (),
+              interaction_events: tuple[str, ...] = ()):
+    """df plus bot_name, is_bot and is_datacenter.
+
+    ua, ip: the user-agent and client-IP columns (ip=None when there is
+    none: the user-agent rules still apply). session, event: the session id
+    and event name columns, for the second-signal rule of a datacenter IP.
+    Both default to None, for a frame of raw log lines that has neither:
+    then a datacenter IP alone makes a bot (the v2.34.0 rule) and one
+    warning line names the fix. A name given for a column the frame does
+    not have is an error, not a silent skip. interaction_events: the site's own events
+    that only a person causes, beside INTERACTION_EVENTS. The IP column is
+    the caller's to drop."""
+    from pyspark.sql import Window
     from pyspark.sql import functions as F
-    from pyspark.sql.types import BooleanType, StringType
+    from pyspark.sql.types import BooleanType, StringType, StructField, StructType
 
+    for what, col in (("ua", ua), ("ip", ip), ("session", session), ("event", event)):
+        if col and col not in df.columns:
+            raise ValueError(f"flag_bots: {what}={col!r} is not a column of the frame ({', '.join(df.columns)})")
+    if bool(session) != bool(event):
+        raise ValueError("flag_bots: the session rule needs both session= and event=")
+    if ip and not session:
+        # The v2.34.0 rule stays (a datacenter IP alone is a bot), so VPN
+        # readers count as bots. Loud, so the site moves to the session rule.
+        print(SESSION_WARNING, file=sys.stderr, flush=True)
     tokens = tuple(extra_tokens)
     ip_col = F.col(ip) if ip else F.lit(None).cast("string")
-    name_udf = F.udf(lambda u, i: bot_name(u, i, tokens), StringType())
-    dc_udf = F.udf(is_datacenter, BooleanType())
+    hit_udf = F.udf(lambda u, i: classify(u, i, tokens), StructType([
+        StructField("bot_name", StringType()), StructField("is_datacenter", BooleanType())]))
+    tmp = "__clavesa_bots_hit"
+    out = df.withColumn(tmp, hit_udf(F.col(ua), ip_col))
+    out = out.withColumn("is_datacenter", F.col(tmp + ".is_datacenter"))
+    name = F.col(tmp + ".bot_name")
+    if session and event:
+        w = Window.partitionBy(F.col(session))
+        acts = list(INTERACTION_EVENTS) + [e for e in interaction_events if e]
+        pageviews = F.sum(F.when(F.col(event) == "pageview", 1).otherwise(0)).over(w)
+        interactions = F.sum(F.when(F.col(event).isin(acts), 1).otherwise(0)).over(w)
+        dc_session = F.max(F.col("is_datacenter").cast("int")).over(w) == 1
+        scanner = F.col(session).isNotNull() & dc_session & (pageviews <= 1) & (interactions == 0)
+        name = F.when(name != "", name).when(scanner, F.lit("datacenter")).otherwise(F.lit(""))
+    else:
+        name = F.when(name != "", name).when(F.col("is_datacenter"), F.lit("datacenter")).otherwise(F.lit(""))
     return (
-        df.withColumn("bot_name", name_udf(F.col(ua), ip_col))
+        out.withColumn("bot_name", name)
         .withColumn("is_bot", F.col("bot_name") != "")
-        .withColumn("is_datacenter", dc_udf(ip_col))
+        .drop(tmp)
     )

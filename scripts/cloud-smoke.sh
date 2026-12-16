@@ -35,7 +35,7 @@ SMOKE_STATE_PREFIX="${SMOKE_STATE_PREFIX:-tfstate/clavesa-smoke/}"
 # table already covers).
 SMOKE_BACKFILL_FROM="${SMOKE_BACKFILL_FROM:-2026/06/01}"
 SMOKE_BACKFILL_TO="${SMOKE_BACKFILL_TO:-2026/06/01}"
-BIN="${BIN:-$REPO_ROOT/bin/clavesa}"
+BIN="${BIN:-${CLAVESA_BIN:-$REPO_ROOT/bin/clavesa}}"
 case "$BIN" in
   /*) : ;;
   *)  BIN="$REPO_ROOT/$BIN" ;;

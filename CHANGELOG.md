@@ -12,6 +12,12 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.1] — 2026-12-16
+
+- **A datacenter IP alone no longer makes a bot when the session is known** (ADR-043 update). Consumer VPNs and corporate proxies leave from hosting ranges, so `flag_bots(..., session=, event=)` needs a second signal: Chrome older than 100 on that hit, or a session with at most one page view and no `click`, `scroll`, `inp` or `email_click` (`interaction_events=` adds a site's own). Without `session=` and `event=` (the default) a datacenter IP alone stays a bot, as in v2.34.0, so no pipeline's counts move on upgrade, and the run prints a warning line that names the fix, in the run log and in the CLI output. Chrome older than 100 from a non-datacenter IP is no longer a bot. On tennis-courts' history every launch-day scanner stays a bot either way.
+- **iCloud Private Relay users are no longer datacenter visitors.** About half of Apple's relay egress prefixes were in the datacenter list. `make datacenter-ranges` now cuts Apple's list out, and it refuses a list that covers more than 15% of IPv4.
+- **Only `window.__PRERENDER__ === true` switches the tracker off**, so a page with an element `id="__PRERENDER__"` keeps its tracking.
+
 ## [v2.34.0] — 2026-12-16
 
 - **One bot classifier for every web-analytics pipeline** (ADR-043). The runner image ships `clavesa_bots`: `flag_bots(df, ua="_c10", ip="_c4")` adds `bot_name`, `is_bot` and `is_datacenter` to a transform's CloudFront hits, from the user agent (named crawlers, headless and Playwright browsers, old Chrome, agents with no browser engine) and the client IP (datacenter and hosting ranges, refreshed with `make datacenter-ranges`). Bots are flagged, never dropped. The cloudfront-web-analytics recipe uses it, and its `daily` counts people only.

@@ -18,16 +18,20 @@
 //   3. local mode (the same build's index.html without the hosted config,
 //      which is what `clavesa ui` serves): no request for tracker.js and no
 //      beacon at all, with ?__throw=1 or without.
+//   4. hosted with window.__PRERENDER__ set (a site's own Playwright run,
+//      ADR-043): tracker.js loads and sends no beacon.
+//   5. hosted with an element id="__PRERENDER__" in the page (so
+//      window.__PRERENDER__ is that element, not true): beacons still leave.
 //
-// LIVE_URL=https://ui.clavesa.dev: check 1 against the deployed site
-// instead (the beacon goes to CloudFront and lands in its access log;
+// LIVE_URL=https://ui.clavesa.dev: checks 1 and 4 against the deployed
+// site instead (the beacon goes to CloudFront and lands in its access log;
 // headless Chromium's user agent makes the pipeline file it as a bot).
 //
 // Exit status 1 when a check fails.
 
 import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
@@ -101,13 +105,21 @@ function layOut() {
   cpSync(join(REPO, "web-tracker/tracker.js"), join(hosted, "tracker.js"));
   cpSync(join(REPO, "hosted/static/tracker-config.js"), join(hosted, "tracker-config.js"));
   cpSync(join(REPO, "hosted/static/t.gif"), join(hosted, "t.gif"));
-  return { tmp, hosted, local };
+  // Check 5's page: the hosted build with an element named __PRERENDER__
+  // before any script.
+  const named = join(tmp, "named");
+  cpSync(hosted, named, { recursive: true });
+  const html = readFileSync(join(hosted, "index.html"), "utf8");
+  if (!html.includes("<head>")) throw new Error("hosted index.html has no <head>");
+  writeFileSync(join(named, "index.html"), html.replace("<head>", '<head><meta id="__PRERENDER__">'));
+  return { tmp, hosted, local, named };
 }
 
 /** Opens url and collects every request for tracker.js and every beacon
  * (as parsed query params). */
-async function visit(browser, url, { plantSession = false, settle = 1500 } = {}) {
+async function visit(browser, url, { plantSession = false, prerender = false, settle = 1500 } = {}) {
   const ctx = await browser.newContext();
+  if (prerender) await ctx.addInitScript(() => { window.__PRERENDER__ = true; });
   if (plantSession) {
     await ctx.addInitScript(
       ([token, email]) => {
@@ -135,6 +147,16 @@ async function visit(browser, url, { plantSession = false, settle = 1500 } = {})
   return { ctx, page, beacons, trackerLoaded, errors };
 }
 
+/** Check 4: a page with window.__PRERENDER__ set loads the tracker and
+ * sends nothing. */
+async function checkPrerender(browser, url, where, settle) {
+  const v = await visit(browser, url, { prerender: true, settle });
+  v.trackerLoaded && v.beacons.length === 0
+    ? ok(`${where}: __PRERENDER__ set: tracker.js loaded, no beacon`)
+    : fail(`${where}: __PRERENDER__ set: tracker loaded=${v.trackerLoaded}, beacons: ${v.beacons.map((b) => b.q.e).join(", ") || "none"}`);
+  await v.ctx.close();
+}
+
 function checkBoundaryBeacon(beacons, where) {
   const err = beacons.find((b) => b.q.e === "error" && b.q.type === "boundary");
   if (!err) {
@@ -159,12 +181,14 @@ async function main() {
       v.trackerLoaded ? ok("live: tracker.js loaded") : fail("live: tracker.js was never requested");
       checkBoundaryBeacon(v.beacons, "live");
       await v.ctx.close();
+      await checkPrerender(browser, `${LIVE_URL}/`, "live", 3000);
       return;
     }
 
-    const { tmp, hosted, local } = layOut();
+    const { tmp, hosted, local, named } = layOut();
     const H = await serve(hosted);
     const L = await serve(local);
+    const N = await serve(named);
     try {
       // 1. hosted, a throw.
       const t = await visit(browser, `${H.base}/?__throw=1`);
@@ -195,9 +219,20 @@ async function main() {
           : fail(`local ${path}: tracker loaded=${l.trackerLoaded}, ${l.beacons.length} beacons`);
         await l.ctx.close();
       }
+
+      // 4. hosted, a site's own headless run: no beacon.
+      await checkPrerender(browser, `${H.base}/`, "hosted", 1500);
+
+      // 5. an element named __PRERENDER__ does not switch tracking off.
+      const n = await visit(browser, `${N.base}/`);
+      n.beacons.some((b) => b.q.e === "pageview")
+        ? ok('hosted: an element id="__PRERENDER__" leaves tracking on (pageview sent)')
+        : fail(`hosted: an element id="__PRERENDER__" switched tracking off (beacons: ${n.beacons.length})`);
+      await n.ctx.close();
     } finally {
       H.srv.close();
       L.srv.close();
+      N.srv.close();
       rmSync(tmp, { recursive: true, force: true });
     }
   } finally {

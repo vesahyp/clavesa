@@ -60,7 +60,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="$REPO_ROOT/bin/clavesa"
+BIN="${CLAVESA_BIN:-$REPO_ROOT/bin/clavesa}"
 
 # ---------------------------------------------------------------------------
 # Config
@@ -1131,8 +1131,8 @@ s3 = boto3.client("s3", endpoint_url=ep)
 # event carries the page path in `p`.
 rows = [
     ("s1", "u1", "session_start", "/",        "https://news.example.com"),
-    ("s1", "u1", "view",          "/docs",    ""),
-    ("s1", "u1", "view",          "/pricing", ""),
+    ("s1", "u1", "pageview",      "/docs",    ""),
+    ("s1", "u1", "pageview",      "/pricing", ""),
     ("s2", "u2", "session_start", "/docs",    ""),
     ("s2", "u2", "view",          "/",        ""),
     ("s3", "u3", "session_start", "/",        "https://news.example.com"),
@@ -1179,12 +1179,16 @@ def line(stem, query, ip="203.0.113.10"):
                       ip, "GET", "example.com", stem, "200",
                       "-", CHROME, query])
 
+# s1 reads from a Mullvad VPN exit, a hosting range: two page views, so a
+# person (a datacenter IP alone is not a bot).
+VPN = {"s1": "185.65.134.1"}
+
 def gzip_object(row_slice, with_noise, extra=None):
     body = HEADER
     if with_noise:
         body += line("/index.html", "-") + "\n"   # non-beacon: must be filtered
     for r in row_slice:
-        body += line("/t.gif", cf_query(*r)) + "\n"
+        body += line("/t.gif", cf_query(*r), ip=VPN.get(r[0], "203.0.113.10")) + "\n"
     if extra:
         body += extra + "\n"
     buf = io.BytesIO()
@@ -1306,8 +1310,12 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         .withColumn("q", parse_udf(F.col("_c11")))
     )
     # Crawlers, headless browsers and datacenter scanners, from the user
-    # agent and the client IP.
-    beacons = flag_bots(beacons, ua="_c10", ip="_c4")
+    # agent, the client IP and the session's shape (a datacenter IP counts
+    # only for a session of one page view with no click or scroll).
+    beacons = flag_bots(
+        beacons.withColumn("e", F.col("q")["e"]).withColumn("sid", F.col("q")["sid"]),
+        ua="_c10", ip="_c4", session="sid", event="e",
+    )
 
     events = beacons.select(
         F.col("q")["e"].alias("event"),
@@ -1405,6 +1413,8 @@ PY
     1 "the datacenter scanner hit is flagged (clavesa_bots)"
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE is_bot" \
     1 "no browser hit is flagged"
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE session_id = 's1' AND is_datacenter AND NOT is_bot" \
+    3 "a two-page session from a VPN exit stays a person"
   # double-decode worked: 5 hits landed on path '/'.
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE path = '/'" \
     5 "events on path '/' (double URL-decode worked)"

@@ -24,7 +24,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/bin/clavesa"
+BIN="${CLAVESA_BIN:-$ROOT/bin/clavesa}"
 KILL_CYCLES="${KILL_CYCLES:-20}"
 KAFKA_KILL_CYCLES="${KAFKA_KILL_CYCLES:-5}"
 

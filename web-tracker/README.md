@@ -100,7 +100,7 @@ screenshot script or an end-to-end suite walks every page and otherwise reports
 one full session per page, from a residential IP with an ordinary user agent,
 which no crawler test can catch.
 
-The tracker does this by itself for a run that sets `window.__PRERENDER__`
+The tracker does this by itself for a run that sets `window.__PRERENDER__ = true`
 before any page script (ecarbrowser's pattern): `enabled` is then false
 whatever `TRACKER_CONFIG` says, and the site needs no code. In Playwright:
 

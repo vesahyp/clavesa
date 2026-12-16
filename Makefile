@@ -1,4 +1,15 @@
-.PHONY: setup dev build build-bin build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check segment-people-check segment-members-check
+.PHONY: setup dev build build-bin release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check segment-people-check segment-members-check
+
+# Where a dev build goes. In clavesa-dev (the tree with site/), bin/clavesa
+# is the released binary that the nightly jobs of clavesa.dev and the other
+# sites run from cron, so a dev build must never write it: dev builds go to
+# bin/dev/clavesa and only `make release-bin` writes bin/clavesa
+# (2026-12-16: an unreleased build sat where the 04:00 jobs would run it).
+# The public clone has no nightly jobs and builds bin/clavesa as its docs
+# say. Every script finds the dev build through CLAVESA_BIN.
+DEV_BIN := $(if $(wildcard site/),bin/dev/clavesa,bin/clavesa)
+CLAVESA_BIN ?= $(CURDIR)/$(DEV_BIN)
+export CLAVESA_BIN
 
 RUNNER_IMAGE   ?= clavesa/transform-runner
 RUNNER_VERSION ?= $(shell grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' internal/version/version.go | head -1)
@@ -6,12 +17,14 @@ RUNNER_VERSION ?= $(shell grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' internal/version/ve
 # What a fresh clone needs before the other targets (and, in clavesa-dev,
 # the nightly site/analytics job) work. Safe to rerun: each step runs only when its
 # marker is missing. bin/clavesa is git-ignored and the nightly job puts it
-# first on PATH, so a clone without it runs the Homebrew clavesa instead.
+# first on PATH, so a clone without it runs the Homebrew clavesa instead. In
+# clavesa-dev it is the last release (release-bin), never a dev build.
 setup: ## After a fresh clone: mise tools, Go modules, npm packages, bin/clavesa, site infra init
 	mise install
 	go mod download
 	@test -d ui/node_modules || $(MAKE) ui/node_modules
-	@test -x bin/clavesa || $(MAKE) build
+	@test -x $(DEV_BIN) || $(MAKE) build
+	@if [ -d site ]; then test -x bin/clavesa || $(MAKE) release-bin; fi
 	@$(MAKE) -s .venv-tools
 	@# site/ is private: the public clavesa snapshot has no site/.
 	@if [ -d site ]; then \
@@ -60,8 +73,8 @@ push-runner: ## Push runner image to your ECR (requires ECR_REPO=<account>.dkr.e
 	docker push $(ECR_REPO):$(RUNNER_VERSION)
 	docker push $(ECR_REPO):latest
 
-build-bin: sync-modules sync-runner ## Build binary only → bin/clavesa (embeds modules + runner files)
-	go build -o bin/clavesa ./cmd/clavesa
+build-bin: sync-modules sync-runner ## Build binary only → bin/dev/clavesa in clavesa-dev, bin/clavesa in the public clone (embeds modules + runner files)
+	go build -o $(DEV_BIN) ./cmd/clavesa
 
 ui/node_modules: ui/package.json ui/package-lock.json
 	cd ui && npm install
@@ -71,14 +84,17 @@ build-ui: ui/node_modules ## Build the React frontend → internal/ui/dist/
 	cd ui && npm run build
 	@touch internal/ui/dist/.gitkeep
 
-build: build-ui sync-modules sync-runner ## Build everything → bin/clavesa (UI + modules + runner files embedded)
-	go build -o bin/clavesa ./cmd/clavesa
+build: build-ui sync-modules sync-runner ## Build everything → bin/dev/clavesa in clavesa-dev, bin/clavesa in the public clone (UI + modules + runner files embedded)
+	go build -o $(DEV_BIN) ./cmd/clavesa
+
+release-bin: ## bin/clavesa = the build of the latest "Release vX.Y.Z" commit, in a clean worktree, once its tag is on the public repo (REF= an older release commit). The only step that writes bin/clavesa in clavesa-dev; run it after the tag push
+	@./scripts/release-bin.sh
 
 # SKIP_BUILD is INTERNAL to release-gates, which runs `make build` once and
 # then launches the gates with SKIP_BUILD=1 so three concurrent sub-makes
-# don't race each other rewriting bin/clavesa. NEVER set it manually — the
+# don't race each other rewriting the dev binary. NEVER set it manually — the
 # build dep is what keeps every gate off a stale binary.
-test: test-go test-runner-py test-cli test-runner ui-new-pipeline-check ui-day-windows-check ui-chart-logic-check ui-time-range-check ## Run all tests (incl. docker-gated runner suite — GH #27)
+test: test-go test-runner-py test-bots-spark test-cli test-runner ui-new-pipeline-check ui-day-windows-check ui-chart-logic-check ui-time-range-check ## Run all tests (incl. docker-gated runner suite — GH #27)
 	@./scripts/green-stamp.sh write test
 
 test-go: ## Go unit tests (fast, no binary)
@@ -97,6 +113,9 @@ test-go-race: ## The CLI package's unit tests three times under the race detecto
 # cached PASS can predate the binary it claims to verify.
 test-cli: $(if $(SKIP_BUILD),,build-bin) ## Build binary + CLI pipeline cycle (Go-driven)
 	go test -v -count=1 -timeout 30m -tags integration ./tests/cli/...
+
+test-bots-spark: build-runner ## clavesa_bots.flag_bots on real Spark in the runner image: raw logs without sid/e, the session rule, missing columns (docker)
+	docker run --rm --entrypoint python3 -v $(CURDIR):/w -w /w $(RUNNER_IMAGE):$(RUNNER_VERSION) tests/runner/spark_clavesa_bots.py
 
 test-runner: ## Docker-gated runner integration tests (preview + handler)
 	@docker info >/dev/null 2>&1 || { \
@@ -215,7 +234,7 @@ smoke-databricks-shadow: $(if $(SKIP_BUILD),,build) ## Shadow-mode gate: preflig
 # Runs against a deployed, connected workspace; exit status 1 on FAIL, so
 # cron (or jeeves' cronrun) can alert on it. DAYS=n limits both tables to
 # the last n days of PARTITION; WHERE=<predicate> instead for any filter.
-SHADOW_CLAVESA ?= $(CURDIR)/bin/clavesa
+SHADOW_CLAVESA ?= $(CLAVESA_BIN)
 shadow-compare: ## Shadow mode: compare the Databricks step's table with clavesa's per partition (WS= PIPELINE= EXISTING= SHADOW= PARTITION= SUMS=a,b [DAYS=7 | WHERE=...] [JSON=1]); exit 1 on fail
 	@test -n "$(WS)" -a -n "$(PIPELINE)" -a -n "$(EXISTING)" -a -n "$(SHADOW)" -a -n "$(PARTITION)" || \
 	  { echo "usage: make shadow-compare WS=<workspace dir> PIPELINE=<pipeline> EXISTING=<c.s.t> SHADOW=<c.s.t> PARTITION=<column> SUMS=<a,b> [DAYS=7 | WHERE=<predicate>] [JSON=1]"; exit 2; }
@@ -333,7 +352,7 @@ hosted-viewer: hosted/infra/.terraform ## Hosted UI: make a user a viewer of one
 hosted/infra/.terraform:
 	$(HOSTED_TF) init -input=false $(HOSTED_BACKEND_FLAGS)
 
-hosted-tracking-check: build-ui ## Hosted UI: a ?__throw=1 build sends the e=error type=boundary beacon (sanitized), no beacon carries the session, the local UI loads no tracker (LIVE_URL=https://ui.clavesa.dev checks the deployed site)
+hosted-tracking-check: build-ui ## Hosted UI: a ?__throw=1 build sends the e=error type=boundary beacon (sanitized), no beacon carries the session, the local UI loads no tracker, a page with window.__PRERENDER__ sends nothing (LIVE_URL=https://ui.clavesa.dev checks the deployed site)
 	cd ui && npx playwright install chromium
 	node ui/scripts/hosted-tracking-check.mjs
 

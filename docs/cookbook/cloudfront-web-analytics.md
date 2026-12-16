@@ -114,8 +114,12 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         .withColumn("q", parse_udf(F.col("_c11")))
     )
     # Crawlers, headless browsers and datacenter scanners, from the user
-    # agent and the client IP.
-    beacons = flag_bots(beacons, ua="_c10", ip="_c4")
+    # agent, the client IP and the session's shape (a datacenter IP counts
+    # only for a session of one page view with no click or scroll).
+    beacons = flag_bots(
+        beacons.withColumn("e", F.col("q")["e"]).withColumn("sid", F.col("q")["sid"]),
+        ua="_c10", ip="_c4", session="sid", event="e",
+    )
 
     events = beacons.select(
         F.col("q")["e"].alias("event"),
@@ -281,23 +285,31 @@ Logging out clears the id, so the visits after it are not linked; the visits bef
 
 ## Bots and scanners
 
-A new site's first visitors are mostly not people. On the launch day of one site built with this recipe, 22 of its 30 sessions came from cloud VMs: scanners with an ordinary browser agent, one page view each, several in the same minute. No user-agent rule sees them; their IP does.
+A new site's first visitors are mostly not people. On the launch day of one site built with this recipe, 22 of its 30 sessions came from cloud VMs: scanners with an ordinary browser agent, one page view each, several in the same minute. No user-agent rule sees them; their IP and the shape of their session do.
 
 `parse_beacon.py` calls `flag_bots` from `clavesa_bots`, which ships in the runner image, so every pipeline has the same classifier and no site keeps its own copy. It adds three columns and drops no row:
 
-- `bot_name`: empty for a person, else what the request is: a named crawler (`Googlebot`, `ClaudeBot`), `headless browser`, `old browser`, `no user agent`, `HTTP library`, `Scanner` or `datacenter`.
+- `bot_name`: empty for a person, else what the request is: a named crawler (`Googlebot`, `ClaudeBot`), `headless browser`, `old browser`, `no user agent`, `HTTP library`, `Scanner` (a scanner that names itself) or `datacenter`.
 - `is_bot`: `bot_name` is not empty. The human numbers filter on it, as `daily` does; the bot rows stay for the crawler story.
 - `is_datacenter`: the client IP is in a hosting or cloud range. The IP itself is read for the check and never kept.
 
-The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Chrome older than 100, Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version) and agents that name no browser engine. The IP ranges are a datacenter list refreshed with `make datacenter-ranges` in the clavesa repo and shipped in each release.
+The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version) and agents that name no browser engine. These are bots from any IP.
+
+A datacenter IP alone is not a bot when the transform gives the session: consumer VPNs and corporate proxies leave from hosting ranges, and the people behind them are real. With `session=` and `event=` it needs a second signal: Chrome older than 100 on that hit, or a session that saw at most one page view and sent no `click`, `scroll`, `inp` or `email_click`. That is why this recipe passes the session and event columns. A site whose own events also mean a person was there passes them on:
+
+```python
+beacons = flag_bots(..., interaction_events=("filter", "day"))
+```
+
+The IP ranges are a datacenter list (X4BNet, without Apple's iCloud Private Relay egress) refreshed with `make datacenter-ranges` in the clavesa repo and shipped in each release.
 
 Your own test runs are the other half. A headless run of your site that does not test the beacons sets `window.__PRERENDER__` in an init script, and the tracker sends nothing ([web-tracker](../../web-tracker/README.md#enabled)). A run that does test the beacons tags its user agent with a token of its own, and the transform passes the token on:
 
 ```python
-beacons = flag_bots(beacons, ua="_c10", ip="_c4", extra_tokens=("my-site-check",))
+beacons = flag_bots(..., extra_tokens=("my-site-check",))
 ```
 
-A pipeline with no client IP passes `ip=None`; the user-agent rules still apply.
+A pipeline with no client IP passes `ip=None`. One that leaves out `session=` and `event=` (they default to None) gets the simpler rule, every hit from a datacenter IP is a bot, and the run prints a warning line that says how to pass them; the user-agent rules always apply.
 
 ## Going further
 

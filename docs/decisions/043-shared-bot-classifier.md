@@ -68,6 +68,60 @@ want goes into the shared tracker and pipeline.
   their copies once their workspaces build on this release.
 - The image gains about 1 MB (the range file and crawlerdetect). The
   bisect is per row, in a UDF; at a site's volume that is noise.
-- A scanner on a residential proxy still passes. That needs behaviour
-  (one page view, same-minute bursts), which is a later step on the same
-  columns.
+- A scanner on a residential proxy still passes: its IP gives no first
+  signal. The session-shape rule of the update below could be widened to
+  it, at the cost of flagging real one-page readers.
+
+## Update (2026-12-16, v2.34.1): a datacenter IP alone is not a bot
+
+The review of v2.34.0 found that point 3 flagged real people:
+
+- **iCloud Private Relay.** Relay egresses through Akamai, Cloudflare and
+  Fastly, and 22011 of Apple's 41855 IPv4 egress prefixes were in the
+  X4BNet list, so a Safari user with Private Relay on was a datacenter
+  visitor (172.225.10.1, for example). `make datacenter-ranges` now cuts
+  Apple's list (https://mask-api.icloud.com/egress-ip-ranges.csv) out of
+  the ranges; none of the prefixes is left. The script also refuses a list
+  that covers more than 15% of IPv4 (9.5% today).
+- **Consumer VPNs and corporate proxies** (Mullvad, Opera VPN, Google One
+  VPN) exit from hosting ranges too.
+
+So point 3 changes for a caller that gives the session. A datacenter IP
+is evidence, and it marks a bot only with a second signal:
+
+1. Chrome older than 100 on the hit. An old Chrome alone is also no longer
+   a bot (an old kiosk or a locked-down work machine).
+2. The session saw at most one page view and sent no interaction event
+   (`click`, `scroll`, `inp`, `email_click`, plus the site's own events in
+   `interaction_events`). That is the shape of every datacenter session in
+   tennis-courts' history: one page each, nothing done on it.
+
+`flag_bots` therefore takes the session and event columns (`session=`,
+`event=`). They default to None, because a site that classifies raw log
+lines has neither until it parses the beacon. Without them the v2.34.0
+rule stays: a datacenter IP alone is a bot, so no caller loses its
+scanner flags when its runner moves to this version, and the release
+does not wait for the callers. Such a run writes one warning line that
+names the fix, in the run log and once more in the CLI output above the
+run summary, so it reaches the nightly log tails. A site adopts the
+second-signal rule by naming the two columns, in its own time.
+`bot_name(ua, ip)`, which classifies one hit with no session, keeps the
+v2.34.0 rule too. The rule works per session, so every row of a scanner
+session is flagged. The curated ranges lose their `Scanner` name and are plain
+datacenter evidence. User-agent rules (automation, named crawlers, the
+iPhone descriptors, no engine) stay bots from any IP. One UDF returns a
+struct of the hit's `bot_name` and `is_datacenter`. The tracker's check is
+`window.__PRERENDER__ === true`, so a page with an element
+`id="__PRERENDER__"` does not switch its own tracking off.
+
+On tennis-courts' full history (the same 31 days, re-run on a copy):
+with the session columns, every launch-day scanner stays a bot (each saw
+one page and did nothing; the rule needs no burst), and 16.11 has 8 human
+sessions and all 31 days 80, as with v2.34.0. With tennis' own `back`,
+`book`, `day`, `filter`, `link` and `share` as `interaction_events`, one
+more person comes back on 16.11 (9; 81 in all): an iPhone in an app's
+browser behind a hosting-range proxy that used the day picker and the
+filter. Its `look` fires on render and does not count. With tennis'
+committed call (no session columns) the numbers are those of v2.34.0 on
+every day (8; 80), with the warning. The 34 at launch counted before any
+fix.
