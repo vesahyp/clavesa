@@ -133,6 +133,9 @@ type EventRequest struct {
 	// Values asks for the values of one event's properties, each with the
 	// size the first segment would have with it (EventSize.Values).
 	Values *ValuesFor `json:"values,omitempty"`
+	// Members asks for the member list of the first segment (scope
+	// people only, ADR-042): EventSize.Members.
+	Members bool `json:"members,omitempty"`
 }
 
 // Scopes are the units a request can count.
@@ -159,6 +162,9 @@ type EventSize struct {
 	// Values: the drill into one event's property values (first
 	// segment, when the request asks).
 	Values *EventValues `json:"values,omitempty"`
+	// Members: the known users of the first segment (scope people, when
+	// the request asks, ADR-042).
+	Members *EventMembers `json:"members,omitempty"`
 }
 
 // EventTop is a segment's breakdown: visitors per landing page (the
@@ -219,6 +225,10 @@ type EventDataset struct {
 	// users: the app's own users (keyed id -> plan), ADR-041. In scope
 	// people every one of them is a unit, events or not.
 	users map[string]string
+	// userCols, userFields: the user store's other columns and each
+	// keyed user's values in them, for the member list (ADR-042).
+	userCols   []string
+	userFields map[string][]string
 }
 
 // SetUsers gives the dataset the app's users: keyed user id -> plan.
@@ -293,6 +303,9 @@ func ValidateEventRequest(req EventRequest) error {
 	}
 	if req.Values != nil && len(req.Values.Name) > MaxValueLen {
 		return fmt.Errorf("a value is longer than %d characters", MaxValueLen)
+	}
+	if req.Members && req.Scope != "people" {
+		return fmt.Errorf("members: only in scope people")
 	}
 	if len(req.Segments) > MaxEventSegments {
 		return fmt.Errorf("at most %d segments", MaxEventSegments)
@@ -561,6 +574,9 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 		sz.Steps = ds.steps(ctx, order, seg, sessSource)
 		if req.Next && len(res.Segments) == 0 {
 			sz.Next = ds.next(ctx, order, in, seg, sessSource)
+		}
+		if req.Members && len(res.Segments) == 0 {
+			sz.Members = ds.members(in, end)
 		}
 		if req.Values != nil && req.Values.Name != "" && len(res.Segments) == 0 {
 			sz.Values = ds.values(ctx, order, in, seg, sessSource, req.Values.Name)

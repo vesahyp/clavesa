@@ -17,6 +17,7 @@ import { useChrome, type PageChrome } from "@/components/PageChrome";
 import { Breakdown } from "@/components/segments/Breakdown";
 import { ChartNotes } from "@/components/segments/ChartNotes";
 import { DataChoice } from "@/components/segments/DataChoice";
+import { MemberList } from "@/components/segments/MemberList";
 import { SegmentChart } from "@/components/segments/SegmentChart";
 import { ConditionChips } from "@/components/segments/ConditionChips";
 import { StepColumn } from "@/components/segments/StepColumn";
@@ -101,6 +102,13 @@ export function Segments() {
   const body = useMemo(() => (key ? (JSON.parse(key) as EventQueryBody) : null), [key]);
   const q = useEventQuery(body);
   const data = q.data;
+  // Scope people: the member list of segment A (ADR-042), its own query
+  // so the size and the chart do not wait for it.
+  const membersBody = useMemo<EventQueryBody | null>(
+    () => (body && body.scope === "people" ? { v: 2, source: body.source, days: body.days, scope: "people", members: true, segments: [body.segments[0]] } : null),
+    [body],
+  );
+  const mq = useEventQuery(membersBody);
   // The values to choose from stay while a new answer loads or fails.
   const [choices, setChoices] = useState<EventChoicesT | undefined>(undefined);
   useEffect(() => {
@@ -235,6 +243,16 @@ export function Segments() {
             label={compare ? `Segment A: what its ${whoWord(people)} did` : a.conditions.length > 0 ? `What these ${whoWord(people)} did` : `What all ${whoWord(people)} did`}
           />
         )}
+
+        {people && (
+          <MemberList
+            members={mq.data?.segments[0]?.members}
+            loading={mq.isPending}
+            stale={mq.isPlaceholderData || mq.data?.scope !== "people"}
+            filename={`members-${source.slug}-${mq.data?.range.start ?? ""}-${mq.data?.range.end ?? ""}.csv`}
+          />
+        )}
+        {mq.isError && <ErrorLine text={mq.error instanceof Error ? mq.error.message : String(mq.error)} />}
 
         <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base pointer-fine:text-sm">
           <input

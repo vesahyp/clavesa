@@ -95,6 +95,7 @@ Visual ETL for Terraform pipelines
 | &nbsp;&nbsp;[`clavesa segments event-sources`](clavesa_segments_event-sources.md) | List the event sources of the Segments page, and whether each counts people |
 | &nbsp;&nbsp;[`clavesa segments list`](clavesa_segments_list.md) | List the saved segments of a dashboard |
 | &nbsp;&nbsp;[`clavesa segments map`](clavesa_segments_map.md) | Choose a table's columns for the Segments page (visitor, time, person, users...) |
+| &nbsp;&nbsp;[`clavesa segments members`](clavesa_segments_members.md) | List the known users who match a segment (the Segments page's member table) |
 | &nbsp;&nbsp;[`clavesa segments query`](clavesa_segments_query.md) | Count the sessions and visitors of segments |
 | &nbsp;&nbsp;[`clavesa segments save`](clavesa_segments_save.md) | Save a segment by name (replaces one of the same name) |
 | &nbsp;&nbsp;[`clavesa segments sources`](clavesa_segments_sources.md) | List the dashboards that have a segment source |

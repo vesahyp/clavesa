@@ -69,6 +69,11 @@ type EventExtract struct {
 	// Users: the app's user store (ADR-041), [keyed user id, plan] each,
 	// keyed with the same key as the rows' person column.
 	Users [][2]string
+	// UserCols, UserFields: the user store's other columns (ADR-042), and
+	// each user's values in them, in the order of Users. The member list
+	// shows them.
+	UserCols   []string
+	UserFields [][]string
 }
 
 // packedExtract is EventExtract in JSON. Dict holds each distinct string
@@ -86,7 +91,10 @@ type EventExtract struct {
 // The person (pn, ADR-041) is a tenth index on a row, only on a row that
 // has one (a signed-in user's): an anonymous row stays nine long, and a
 // reader from before ADR-041 drops the tenth. Users are pairs of Dict
-// indexes, [user, plan, user, plan, ...].
+// indexes, [user, plan, user, plan, ...]. UserCols names the member
+// list's fields (ADR-042) and UserFlds holds them as Dict indexes,
+// len(UserCols) per user in the order of Users; a reader from before
+// ADR-042 drops both.
 type packedExtract struct {
 	Key       string          `json:"key"`
 	Title     string          `json:"title"`
@@ -98,6 +106,8 @@ type packedExtract struct {
 	Rows      json.RawMessage `json:"rows"`
 	Langs     []int           `json:"langs,omitempty"`
 	Users     []int           `json:"users,omitempty"`
+	UserCols  []string        `json:"user_cols,omitempty"`
+	UserFlds  []int           `json:"user_fields,omitempty"`
 }
 
 // MarshalJSON packs the rows.
@@ -146,11 +156,22 @@ func (x EventExtract) MarshalJSON() ([]byte, error) {
 		}
 	}
 	buf.WriteByte(']')
-	var users []int
-	for _, u := range x.Users {
+	var users, flds []int
+	for i, u := range x.Users {
 		users = append(users, id(u[0]), id(u[1]))
+		for j := range x.UserCols {
+			v := ""
+			if i < len(x.UserFields) && j < len(x.UserFields[i]) {
+				v = x.UserFields[i][j]
+			}
+			flds = append(flds, id(v))
+		}
 	}
-	return json.Marshal(packedExtract{Key: x.Key, Title: x.Title, Table: x.Table, Domain: x.Domain, Truncated: x.Truncated, NoSession: x.NoSession, Dict: dict, Rows: buf.Bytes(), Langs: langs, Users: users})
+	var cols []string
+	if len(flds) > 0 {
+		cols = x.UserCols
+	}
+	return json.Marshal(packedExtract{Key: x.Key, Title: x.Title, Table: x.Table, Domain: x.Domain, Truncated: x.Truncated, NoSession: x.NoSession, Dict: dict, Rows: buf.Bytes(), Langs: langs, Users: users, UserCols: cols, UserFlds: flds})
 }
 
 // UnmarshalJSON reads the packed rows.
@@ -160,10 +181,29 @@ func (x *EventExtract) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*x = EventExtract{Key: p.Key, Title: p.Title, Table: p.Table, Domain: p.Domain, Truncated: p.Truncated, NoSession: p.NoSession}
+	// The fields are read only when there are exactly len(UserCols) per
+	// user; anything else is dropped whole, never shifted onto another user.
+	nc := len(p.UserCols)
+	if nc == 0 || len(p.UserFlds) != nc*(len(p.Users)/2) {
+		nc = 0
+	}
 	for i := 0; i+1 < len(p.Users); i += 2 {
 		if p.Users[i] > 0 && p.Users[i] < len(p.Dict) && p.Users[i+1] >= 0 && p.Users[i+1] < len(p.Dict) {
 			x.Users = append(x.Users, [2]string{p.Dict[p.Users[i]], p.Dict[p.Users[i+1]]})
+			if nc == 0 {
+				continue
+			}
+			f := make([]string, nc)
+			for j := range f {
+				if k := p.UserFlds[i/2*nc+j]; k >= 0 && k < len(p.Dict) {
+					f[j] = p.Dict[k]
+				}
+			}
+			x.UserFields = append(x.UserFields, f)
 		}
+	}
+	if nc > 0 {
+		x.UserCols = p.UserCols
 	}
 	if len(p.Rows) == 0 {
 		return nil
@@ -664,11 +704,11 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 				}
 			}
 			if mp.Users != nil {
-				users, note := s.buildUsers(ctx, key, *mp.Users, cat, dirOf[mp.Users.Table])
+				users, cols, fields, note := s.buildUsers(ctx, key, *mp.Users, cat, dirOf[mp.Users.Table])
 				if note != "" {
 					notes = append(notes, note)
 				}
-				x.Users = users
+				x.Users, x.UserCols, x.UserFields = users, cols, fields
 			}
 			out = append(out, x)
 		}
@@ -677,34 +717,53 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 }
 
 // buildUsers reads a mapping's user store (ADR-041): every user id keyed
-// with the extract's key, beside its plan. A store that cannot be read
-// leaves the source without users and says why.
-func (s *Service) buildUsers(ctx context.Context, key []byte, u SegmentUsers, cat []catalogEntry, dir string) ([][2]string, string) {
+// with the extract's key, beside its plan, and the store's other columns
+// for the member list (ADR-042). A store that cannot be read leaves the
+// source without users and says why.
+func (s *Service) buildUsers(ctx context.Context, key []byte, u SegmentUsers, cat []catalogEntry, dir string) ([][2]string, []string, [][]string, string) {
 	if err := s.validateUsers(&u, cat); err != nil {
-		return nil, "segments: " + err.Error()
+		return nil, nil, nil, "segments: " + err.Error()
 	}
-	sql := usersExtractSQL(u)
+	cols := userFieldColumns(u, cat)
+	sql := usersExtractSQL(u, cols...)
 	if sql == "" {
-		return nil, "segments: users: " + u.Table + " cannot be read"
+		return nil, nil, nil, "segments: users: " + u.Table + " cannot be read"
 	}
 	res, err := s.Query(ctx, sql, QueryOptions{Dir: dir, MaxRows: EventExtractRows})
 	if err != nil {
-		return nil, fmt.Sprintf("segments: users %s: %v", u.Table, err)
+		return nil, nil, nil, fmt.Sprintf("segments: users %s: %v", u.Table, err)
 	}
-	seen := map[string]bool{}
-	out := make([][2]string, 0, len(res.Rows))
-	for _, r := range res.Rows {
-		if len(r) < 2 || strings.TrimSpace(r[0]) == "" || seen[r[0]] {
-			continue
-		}
-		seen[r[0]] = true
-		out = append(out, [2]string{keyed(key, r[0]), cutProp(strings.TrimSpace(r[1]))})
+	users, fields := usersFromRows(key, res.Rows, len(cols))
+	if len(cols) == 0 {
+		fields = nil
 	}
 	note := ""
 	if res.Truncated {
 		note = fmt.Sprintf("segments: users %s: more than %d users, the rest left out", u.Table, EventExtractRows)
 	}
-	return out, note
+	return users, cols, fields, note
+}
+
+// usersFromRows keys the user store's rows ([user id, plan, fields...]):
+// one entry per user id, the first row of each, every value trimmed and
+// cut to segments.MaxValueLen.
+func usersFromRows(key []byte, rows [][]string, nf int) ([][2]string, [][]string) {
+	seen := map[string]bool{}
+	users := make([][2]string, 0, len(rows))
+	fields := make([][]string, 0, len(rows))
+	for _, r := range rows {
+		if len(r) < 2 || strings.TrimSpace(r[0]) == "" || seen[r[0]] {
+			continue
+		}
+		seen[r[0]] = true
+		users = append(users, [2]string{keyed(key, r[0]), cutProp(strings.TrimSpace(r[1]))})
+		f := make([]string, nf)
+		for j := range f {
+			f[j] = cutProp(strings.TrimSpace(colAt(r, 2+j)))
+		}
+		fields = append(fields, f)
+	}
+	return users, fields
 }
 
 // eventSources returns the extracts and their parsed datasets, cached
@@ -761,6 +820,13 @@ func (s *Service) eventSourcesAt(ctx context.Context) ([]EventExtract, map[strin
 				users[u[0]] = u[1]
 			}
 			d.SetUsers(users)
+			if len(x.UserCols) > 0 && len(x.UserFields) == len(x.Users) {
+				f := make(map[string][]string, len(x.Users))
+				for i, u := range x.Users {
+					f[u[0]] = x.UserFields[i]
+				}
+				d.SetUserFields(x.UserCols, f)
+			}
 		}
 		ds[x.Key] = d
 	}
@@ -769,7 +835,7 @@ func (s *Service) eventSourcesAt(ctx context.Context) ([]EventExtract, map[strin
 	// slice, since list may be the published snapshot's own.
 	meta := make([]EventExtract, len(list))
 	for i, x := range list {
-		x.Rows, x.Users = nil, nil
+		x.Rows, x.Users, x.UserFields = nil, nil, nil
 		meta[i] = x
 	}
 	list = meta

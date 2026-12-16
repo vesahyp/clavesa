@@ -537,9 +537,34 @@ func (s *Service) validateUsers(u *SegmentUsers, cat []catalogEntry) error {
 	return nil
 }
 
+// userFieldColumns are the user store's columns a member list shows
+// (ADR-042): every column but the user id, in the table's order, at
+// most segments.MaxMemberFields; a column with an unsafe name is left
+// out. The raw user id stays on the Mac: a member is known by its keyed
+// id.
+func userFieldColumns(u SegmentUsers, cat []catalogEntry) []string {
+	var out []string
+	for _, t := range cat {
+		if t.Database+"."+t.Name != u.Table {
+			continue
+		}
+		for _, c := range t.Columns {
+			if c.Name == u.User || !safeName.MatchString(c.Name) {
+				continue
+			}
+			if len(out) == segments.MaxMemberFields {
+				break
+			}
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // usersExtractSQL is the fixed SQL of a user store: its user id and plan,
-// every identifier a checked name. "" when a name is not safe.
-func usersExtractSQL(u SegmentUsers) string {
+// then the fields of the member list, every identifier a checked name.
+// "" when a name is not safe.
+func usersExtractSQL(u SegmentUsers, fields ...string) string {
 	db, table, ok := strings.Cut(u.Table, ".")
 	if !ok || !safeName.MatchString(db) || !safeName.MatchString(table) || !safeName.MatchString(u.User) {
 		return ""
@@ -551,7 +576,14 @@ func usersExtractSQL(u SegmentUsers) string {
 		}
 		plan = "CAST(" + u.Plan + " AS STRING)"
 	}
-	return "SELECT CAST(" + u.User + " AS STRING) AS u, " + plan + " AS plan\n" +
+	cols := ""
+	for i, f := range fields {
+		if !safeName.MatchString(f) {
+			return ""
+		}
+		cols += fmt.Sprintf(", CAST(%s AS STRING) AS f%d", f, i)
+	}
+	return "SELECT CAST(" + u.User + " AS STRING) AS u, " + plan + " AS plan" + cols + "\n" +
 		"FROM " + db + "." + table + "\n" +
 		"WHERE " + u.User + " IS NOT NULL\n" +
 		fmt.Sprintf("LIMIT %d", EventExtractRows+1)

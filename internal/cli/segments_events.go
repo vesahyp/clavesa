@@ -142,21 +142,11 @@ Examples:
 				return fmt.Errorf("--source is required (clavesa segments event-sources lists them)")
 			}
 			req := segments.EventRequest{Scope: scope, Days: days, Start: start, End: end}
-			for _, d := range defs {
-				data := []byte(d)
-				if rest, ok := strings.CutPrefix(d, "@"); ok {
-					b, err := os.ReadFile(rest)
-					if err != nil {
-						return err
-					}
-					data = b
-				}
-				var seg segments.EventSegment
-				if err := json.Unmarshal(data, &seg); err != nil {
-					return fmt.Errorf("segment JSON: %w", err)
-				}
-				req.Segments = append(req.Segments, seg)
+			segs, err := parseSegmentDefs(defs)
+			if err != nil {
+				return err
 			}
+			req.Segments = segs
 			svc, _, err := newService(cmd)
 			if err != nil {
 				return err
@@ -191,4 +181,25 @@ Examples:
 	f.StringArrayVar(&defs, "segment", nil, "A segment, JSON or @file (repeatable, at most 2)")
 	f.BoolVar(&jsonOut, "json", false, "Output as JSON")
 	return cmd
+}
+
+// parseSegmentDefs reads --segment values: JSON, or @file.
+func parseSegmentDefs(defs []string) ([]segments.EventSegment, error) {
+	var out []segments.EventSegment
+	for _, d := range defs {
+		data := []byte(d)
+		if rest, ok := strings.CutPrefix(d, "@"); ok {
+			b, err := os.ReadFile(rest)
+			if err != nil {
+				return nil, err
+			}
+			data = b
+		}
+		var seg segments.EventSegment
+		if err := json.Unmarshal(data, &seg); err != nil {
+			return nil, fmt.Errorf("segment JSON: %w", err)
+		}
+		out = append(out, seg)
+	}
+	return out, nil
 }

@@ -351,6 +351,8 @@ export interface EventQueryBody {
   next?: boolean;
   /** Ask for the values of one event's properties, each counted as the first segment with it. */
   values?: { name: string };
+  /** Ask for the member list of the first segment (scope people, ADR-042). */
+  members?: boolean;
   segments: EventSegment[];
 }
 
@@ -383,6 +385,25 @@ export interface EventCandidate {
   step?: SeqStep;
   visitors: number;
 }
+const MembersZ = z.object({
+  /** The user store's columns, in the order of each row's fields. */
+  columns: z.array(z.string()).nullish().transform((v) => v ?? []),
+  rows: z
+    .array(
+      z.object({
+        id: z.string(),
+        fields: z.array(z.string()).nullish().transform((v) => v ?? []),
+        last_visit: z.string().default(""),
+        visits: z.number().default(0),
+        no_visit: z.boolean().default(false),
+      }),
+    )
+    .nullish()
+    .transform((v) => v ?? []),
+  truncated: z.boolean().default(false),
+});
+export type EventMembers = z.infer<typeof MembersZ>;
+export type EventMember = EventMembers["rows"][number];
 const Size = z.object({
   visitors: z.number(),
   sessions: z.number(),
@@ -409,6 +430,8 @@ const Size = z.object({
     ),
   /** The drill into one event's property values (when the request asks). */
   values: z.lazy(() => ValuesZ).nullish(),
+  /** The known users of the first segment (when the request asks). */
+  members: MembersZ.nullish(),
 });
 export type EventSize = z.infer<typeof Size>;
 

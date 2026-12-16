@@ -12,6 +12,10 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.33.0] — 2026-12-16
+
+- **Segments: a people segment lists its members** (ADR-042). In scope People the Segments page shows a table of the known users who match the segment: the columns of the app's user store (every column but the user id, such as email and plan), the last visit and the visits in the range. The accounts with no visit in the range come last, under their own heading. Sort by any column, and Download CSV. The same list on the CLI: `clavesa segments members --source <slug> --segment <json> [--csv|--json]`, and in the API with `"members": true` on a v2 query in scope people. The hosted UI lists the same members, for the viewers of that workspace. Deploy the hosted Lambda before the SPA: an older Lambda answers 400 to `members`.
+
 ## [v2.32.3] — 2026-12-15
 
 - **Segments: People are known users only.** In scope People a browser that never signed in counted as a person, so a site with 218 visitors and 2 signed-in accounts showed 217 people. A person is now a known user: a user id on the events (a signed-in user on all of their browsers) or a user of the app's user store. Anonymous browsers are counted under Visitors only. The users of the store with no visit stay apart, under "Not counted: N accounts with no visit in this range" (ADR-041, amended).

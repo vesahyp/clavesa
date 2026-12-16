@@ -39,7 +39,7 @@ Examples:
 		RunE: requireSubcommand(),
 	}
 	cmd.AddCommand(newSegmentsSourcesCmd(), newSegmentsQueryCmd(), newSegmentsListCmd(), newSegmentsSaveCmd(), newSegmentsDeleteCmd(),
-		newSegmentsMapCmd(), newSegmentsEventSourcesCmd(), newSegmentsCountCmd())
+		newSegmentsMapCmd(), newSegmentsEventSourcesCmd(), newSegmentsCountCmd(), newSegmentsMembersCmd())
 	return cmd
 }
 

@@ -1,0 +1,64 @@
+---
+adr: 42
+title: A people segment lists its members, with the user store's columns
+date: 2026-12-16
+status: Accepted
+deciders: Vesa
+---
+
+# 042: Segment members
+
+Adds to [ADR-041](041-known-users.md) (known users) and
+[ADR-038](038-segment-builder-v2.md) (the segment builder).
+
+## Context
+
+A people segment gives a size and a trend: "Plan is paid: 1 person, and
+75 matching accounts with no visit in this range". To act on it (write
+to the paying customers who did not come back), Vesa needs the accounts
+themselves: who they are, when each one last came, and how often.
+
+## Decision
+
+1. **A request can ask for the members.** `members: true` on a v2 query
+   in scope people answers with `members` on the first segment: the
+   known users who match it, at most 5,000. In another scope it is an
+   error. It is the same query (POST /segments/query, allowed in
+   read-only mode), so the member list has the workspace boundary of
+   every segment answer: one workspace's data, for the viewers of that
+   workspace only.
+2. **A member is a known user.** One row per person of ADR-041 (a user
+   id on the events, or a user of the store): the user store's columns,
+   the last visit (the newest event up to the range's end, in the
+   workspace's zone, also from before the range), and the visits (the
+   person's sessions in the range). The accounts with no visit in the
+   range match too and come last, marked `no_visit`; they stay out of
+   the size, as in ADR-041.
+3. **The fields are the user store's columns.** Every column of the
+   mapped users table except the user id, in the table's order, at most
+   20, each value cut to 200 characters. The site decides what a member
+   shows through what its export writes (email, plan, name, ...); there
+   is no extra mapping step. The raw user id stays on the Mac: a member
+   is known by its keyed id (ADR-041 point 5), which is the last column
+   of the CSV.
+4. **The published summary carries the fields.** The extract adds
+   `user_cols` and `user_fields` (Dict indexes, one row per user in the
+   order of `users`), so the hosted UI lists the same members. A reader
+   from before this ADR drops both. No privacy limit is added beyond
+   the workspace boundary: the house rule is that GDPR is covered by its
+   own audits, not designed into features.
+5. **Page and CLI.** On the Segments page, in scope People, a table
+   under the breakdown: sort by any column, Download CSV. On the CLI,
+   `clavesa segments members` with `--csv` and `--json` (ADR-015). Both
+   write the same CSV columns: the store's columns, then `last_visit`,
+   `visits`, `no_visit`, `id`.
+
+## Consequences
+
+- "Plan is paid, not signed in for 30 days" becomes a list of accounts
+  to write to, as soon as the site's user export has an email column.
+  omatienoo's export has only `plan` and `plan_since` today.
+- A deploy of the hosted UI must put the Lambda before the SPA: a
+  Lambda from before this ADR answers 400 to `members`.
+- The members query runs the segment again with the list; the page asks
+  for it apart, so the size and the chart do not wait for it.
