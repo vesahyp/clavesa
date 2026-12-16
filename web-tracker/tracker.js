@@ -40,6 +40,10 @@
   if (window.TRACKER_CONFIG) {
     for (var k in window.TRACKER_CONFIG) config[k] = window.TRACKER_CONFIG[k];
   }
+  // A site's own headless runs (a prerender, screenshots, an end-to-end test)
+  // set window.__PRERENDER__ in an init script, and the tracker is off for
+  // them whatever the site's config says: no site needs its own check.
+  if (window.__PRERENDER__) config.enabled = false;
 
   // The signed-in identity, when the site hands one over (see setAuthId). Null
   // for every visit that never signs in, which is most of them.

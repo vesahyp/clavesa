@@ -1116,7 +1116,7 @@ recipe_s3_bulk_ingest() {
 # parse_qs+unquote decode is exercised for real. For cloudfront-web-analytics.
 seed_cloudfront_logs() {
   local bucket="$1"
-  banner "seed s3://$bucket/cloudfront/ (2 gzipped TSV log objects, 16 beacon hits) + users/"
+  banner "seed s3://$bucket/cloudfront/ (2 gzipped TSV log objects, 16 beacon hits + 1 scanner hit) + users/"
   python3 - "$MOTO_HOST_ENDPOINT" "$bucket" <<'PY' || die "cloudfront log seed failed"
 import gzip, io, json, sys, time
 from urllib.parse import urlencode, quote
@@ -1147,7 +1147,7 @@ rows = [
     ("s6", "u5", "auth",          "/app",     "", "user-a"),
     ("s6", "u5", "auth",          "/app",     "", "user-b"),
 ]
-# Expected (asserted by the recipe): 16 events, 6 sessions, 5 visitors,
+# Expected (asserted by the recipe): 16 human events (17 with the scanner), 6 sessions, 5 visitors,
 # 2 referred sessions, path '/' = 5. Known users: 5 persons (user-a, user-b,
 # u2, u3, u5); user-a has 3 browsers; u1's guest hits (s1, and s4's hits
 # with no aid) are user-a's; u5's session_start stays anonymous (u5 has
@@ -1169,18 +1169,24 @@ HEADER = ("#Version: 1.0\n"
           "#Fields: date time x-edge-location sc-bytes c-ip cs-method "
           "cs(Host) cs-uri-stem sc-status cs(Referer) cs(User-Agent) cs-uri-query\n")
 
-def line(stem, query):
+# A real browser's agent, CloudFront-encoded once as in a real log.
+CHROME = quote("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36", safe="/;()")
+
+def line(stem, query, ip="203.0.113.10"):
     # 12 tab-separated fields = _c0.._c11 (real logs have more; we read these).
     return "\t".join(["2026-06-01", "12:00:00", "HEL50-C1", "35",
-                      "203.0.113.10", "GET", "example.com", stem, "200",
-                      "-", "Mozilla/5.0", query])
+                      ip, "GET", "example.com", stem, "200",
+                      "-", CHROME, query])
 
-def gzip_object(row_slice, with_noise):
+def gzip_object(row_slice, with_noise, extra=None):
     body = HEADER
     if with_noise:
         body += line("/index.html", "-") + "\n"   # non-beacon: must be filtered
     for r in row_slice:
         body += line("/t.gif", cf_query(*r)) + "\n"
+    if extra:
+        body += extra + "\n"
     buf = io.BytesIO()
     with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
         gz.write(body.encode("utf-8"))
@@ -1188,9 +1194,13 @@ def gzip_object(row_slice, with_noise):
 
 s3.put_object(Bucket=bucket, Key="cloudfront/E.2026-06-01-12.aaaa.gz",
               Body=gzip_object(rows[:6], True))
+# A scanner: the same browser agent from a Google Cloud IP, one page view.
+# clavesa_bots flags it (bot_name 'datacenter'), so the human numbers above
+# do not change and the row stays in events.
+scanner = line("/t.gif", cf_query("s7", "u6", "session_start", "/pricing", ""), ip="34.123.170.104")
 s3.put_object(Bucket=bucket, Key="cloudfront/E.2026-06-01-13.bbbb.gz",
-              Body=gzip_object(rows[6:], False))
-print("  put 2 gzip log objects (16 beacon hits + 1 non-beacon line)")
+              Body=gzip_object(rows[6:], False, extra=scanner))
+print("  put 2 gzip log objects (16 beacon hits + 1 scanner hit + 1 non-beacon line)")
 # The app's user store (Known users): user-a and user-c paid, user-b free.
 # user-c has no events at all.
 users = [
@@ -1259,12 +1269,18 @@ then CloudFront URL-encodes the whole query field again when it writes the log.
 parse_qs peels CloudFront's layer; unquote peels the tracker's.
 
 Positional columns we use (0-indexed) in a CloudFront standard log:
+  _c4  c-ip           (only for the bot check; never kept)
   _c7  cs-uri-stem    (keep == /t.gif)
+  _c10 cs(User-Agent)
   _c11 cs-uri-query   (the beacon params — includes the client timestamp t)
+
+Bots are flagged, never dropped: clavesa_bots (in the runner image) adds
+is_bot, bot_name and is_datacenter, and the human numbers filter on is_bot.
 """
 
 from urllib.parse import parse_qs, unquote
 
+from clavesa_bots import flag_bots
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.types import MapType, StringType
 
@@ -1289,6 +1305,9 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         .where(F.col("_c11").isNotNull() & (F.col("_c11") != "") & (F.col("_c11") != "-"))
         .withColumn("q", parse_udf(F.col("_c11")))
     )
+    # Crawlers, headless browsers and datacenter scanners, from the user
+    # agent and the client IP.
+    beacons = flag_bots(beacons, ua="_c10", ip="_c4")
 
     events = beacons.select(
         F.col("q")["e"].alias("event"),
@@ -1304,6 +1323,9 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         # malformed value becomes NULL instead of failing the read.
         F.expr("timestamp_millis(TRY_CAST(q['t'] AS BIGINT))").alias("event_ts"),
         F.expr("to_date(timestamp_millis(TRY_CAST(q['t'] AS BIGINT)))").alias("day"),
+        F.col("is_bot"),
+        F.col("bot_name"),
+        F.col("is_datacenter"),
     ).where(F.col("event").isNotNull() & (F.col("event") != ""))
 
     # person_id: one person per signed-in user on every browser. A hit with
@@ -1347,6 +1369,7 @@ PY
         COUNT(DISTINCT CASE WHEN referrer IS NOT NULL AND referrer <> ''
                             THEN session_id END) AS referred_sessions
       FROM events
+      WHERE NOT is_bot
       GROUP BY day
       ORDER BY day" || die "node edit daily failed"
     clv node connect analytics --from events --to daily --input events || die "connect events->daily failed"
@@ -1376,7 +1399,12 @@ PY
 
   # events: one row per /t.gif beacon hit — headers + the non-beacon line dropped.
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events" \
-    16 "events row count (16 beacon hits; /t.gif filter applied)"
+    17 "events row count (17 beacon hits; /t.gif filter applied)"
+  # The scanner is flagged, not dropped; no browser hit is.
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE is_bot AND bot_name = 'datacenter' AND is_datacenter AND session_id = 's7'" \
+    1 "the datacenter scanner hit is flagged (clavesa_bots)"
+  assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE is_bot" \
+    1 "no browser hit is flagged"
   # double-decode worked: 5 hits landed on path '/'.
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__analytics.events WHERE path = '/'" \
     5 "events on path '/' (double URL-decode worked)"
@@ -1391,7 +1419,7 @@ PY
     2 "daily referred sessions"
 
   # Known users: the identity rule.
-  assert_count "SELECT COUNT(DISTINCT person_id) FROM clavesa_cookbook__analytics.events" \
+  assert_count "SELECT COUNT(DISTINCT person_id) FROM clavesa_cookbook__analytics.events WHERE NOT is_bot" \
     5 "persons (user-a, user-b and the anonymous u2, u3, u5)"
   assert_count "SELECT COUNT(DISTINCT visitor_id) FROM clavesa_cookbook__analytics.events WHERE person_id = 'user-a'" \
     3 "browsers of user-a (u1, u4, u5)"

@@ -2,12 +2,12 @@
 
 > **When you have one:** a website behind CloudFront and a want for Google-Analytics-style traffic insight — sessions, pageviews, top pages, referrers — **without** a third-party tag, cookies, or shipping visitor data out of your own account. Everything here stays in your AWS region: a tracking pixel writes to CloudFront's access logs, and clavesa turns those logs into queryable Delta tables.
 
-This is the ingestion core of the analytics that runs on clavesa.dev itself (see [Going further](#going-further) for the full build — bot filtering, geo, conversion funnels). It's cookieless and EU-friendly by construction: no data leaves the bucket your logs already land in.
+This is the ingestion core of the analytics that runs on clavesa.dev itself (see [Going further](#going-further) for the full build — geo, conversion funnels). It's cookieless and EU-friendly by construction: no data leaves the bucket your logs already land in.
 
 ## What you'll end up with
 
-- An `events` Delta table — one typed row per beacon hit (event, session, visitor, signed-in user, person, path, referrer, timestamp).
-- A `daily` rollup table — sessions, visitors, events, and referred sessions per day.
+- An `events` Delta table — one typed row per beacon hit (event, session, visitor, signed-in user, person, path, referrer, timestamp), with crawlers, headless browsers and datacenter scanners flagged ([Bots and scanners](#bots-and-scanners)).
+- A `daily` rollup table — the human sessions, visitors, events, and referred sessions per day.
 - Optional, for a site with sign-in: `dim_identity` (which browser was seen with which user) and `dim_user` (your app's users and their plan), so a paying customer is one person on all devices and "paid, but not signed in for 30 days" is a segment ([Known users](#known-users)).
 - Both readable from Athena, the Catalog, or `clavesa query`, refreshable on a schedule (see [scheduled-rollup](scheduled-rollup.md)).
 
@@ -77,12 +77,18 @@ then CloudFront URL-encodes the whole query field again when it writes the log.
 parse_qs peels CloudFront's layer; unquote peels the tracker's.
 
 Positional columns we use (0-indexed) in a CloudFront standard log:
+  _c4  c-ip           (only for the bot check; never kept)
   _c7  cs-uri-stem    (keep == /t.gif)
+  _c10 cs(User-Agent)
   _c11 cs-uri-query   (the beacon params — includes the client timestamp t)
+
+Bots are flagged, never dropped: clavesa_bots (in the runner image) adds
+is_bot, bot_name and is_datacenter, and the human numbers filter on is_bot.
 """
 
 from urllib.parse import parse_qs, unquote
 
+from clavesa_bots import flag_bots
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.types import MapType, StringType
 
@@ -107,6 +113,9 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         .where(F.col("_c11").isNotNull() & (F.col("_c11") != "") & (F.col("_c11") != "-"))
         .withColumn("q", parse_udf(F.col("_c11")))
     )
+    # Crawlers, headless browsers and datacenter scanners, from the user
+    # agent and the client IP.
+    beacons = flag_bots(beacons, ua="_c10", ip="_c4")
 
     events = beacons.select(
         F.col("q")["e"].alias("event"),
@@ -122,6 +131,9 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         # malformed value becomes NULL instead of failing the read.
         F.expr("timestamp_millis(TRY_CAST(q['t'] AS BIGINT))").alias("event_ts"),
         F.expr("to_date(timestamp_millis(TRY_CAST(q['t'] AS BIGINT)))").alias("day"),
+        F.col("is_bot"),
+        F.col("bot_name"),
+        F.col("is_datacenter"),
     ).where(F.col("event").isNotNull() & (F.col("event") != ""))
 
     # person_id: one person per signed-in user on every browser. A hit with
@@ -170,6 +182,7 @@ bin/clavesa node edit analytics daily --set "sql=
     COUNT(DISTINCT CASE WHEN referrer IS NOT NULL AND referrer <> ''
                         THEN session_id END) AS referred_sessions
   FROM events
+  WHERE NOT is_bot
   GROUP BY day
   ORDER BY day"
 bin/clavesa node connect analytics --from events --to daily --input events
@@ -266,15 +279,34 @@ bin/clavesa segments count --source map-events --scope people --days 30 \
 
 Logging out clears the id, so the visits after it are not linked; the visits before it stay linked.
 
+## Bots and scanners
+
+A new site's first visitors are mostly not people. On the launch day of one site built with this recipe, 22 of its 30 sessions came from cloud VMs: scanners with an ordinary browser agent, one page view each, several in the same minute. No user-agent rule sees them; their IP does.
+
+`parse_beacon.py` calls `flag_bots` from `clavesa_bots`, which ships in the runner image, so every pipeline has the same classifier and no site keeps its own copy. It adds three columns and drops no row:
+
+- `bot_name`: empty for a person, else what the request is: a named crawler (`Googlebot`, `ClaudeBot`), `headless browser`, `old browser`, `no user agent`, `HTTP library`, `Scanner` or `datacenter`.
+- `is_bot`: `bot_name` is not empty. The human numbers filter on it, as `daily` does; the bot rows stay for the crawler story.
+- `is_datacenter`: the client IP is in a hosting or cloud range. The IP itself is read for the check and never kept.
+
+The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Chrome older than 100, Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version) and agents that name no browser engine. The IP ranges are a datacenter list refreshed with `make datacenter-ranges` in the clavesa repo and shipped in each release.
+
+Your own test runs are the other half. A headless run of your site that does not test the beacons sets `window.__PRERENDER__` in an init script, and the tracker sends nothing ([web-tracker](../../web-tracker/README.md#enabled)). A run that does test the beacons tags its user agent with a token of its own, and the transform passes the token on:
+
+```python
+beacons = flag_bots(beacons, ua="_c10", ip="_c4", extra_tokens=("my-site-check",))
+```
+
+A pipeline with no client IP passes `ip=None`; the user-agent rules still apply.
+
 ## Going further
 
 This recipe stops at parsed events + a daily rollup. The clavesa.dev analytics build layers more on the same shape, each an add-on transform or reference-data lookup:
 
-- **Bot filtering** — [crawlerdetect](runner-deps.md) on the user-agent plus a datacenter-IP range check (both loaded from an S3 reference file), to split humans from crawlers.
 - **Geography** — an IP→country lookup (DB-IP ranges) for a per-country breakdown / world map, keeping only the 2-letter code so no raw IP is stored.
 - **Conversion funnels + click-through rate** — the tracker already emits `view` / `displayed` / `click` for every `data-track` element, so this is pure aggregation: group by the `data-track` name for a per-element click-through rate, or roll up `sessions → saw a CTA → clicked` for a funnel. No extra instrumentation.
 
-Bot filtering and geo need external reference data (DB-IP, a bot list); the funnel and CTR are just SQL over the events the tracker already sends. The [clavesa source](https://github.com/vesahyp/clavesa) has the full implementation if you want to grow into it.
+Geo needs external reference data (DB-IP); the funnel and CTR are just SQL over the events the tracker already sends. The [clavesa source](https://github.com/vesahyp/clavesa) has the full implementation if you want to grow into it.
 
 ## Troubleshooting
 

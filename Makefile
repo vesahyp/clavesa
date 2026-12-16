@@ -31,8 +31,11 @@ dev: ## Start backend (:8080) and frontend (:5173)
 	@./scripts/dev.sh
 
 sync-runner: ## Copy runner/ → internal/runner/files/ so the embedded copy used by `clavesa workspace init` stays in sync
-	cp runner/Dockerfile runner/runner.py runner/run_lock.py runner/stream_query.py runner/spark_conf.py runner/unity_catalog.py runner/bundle_task.py runner/notebook_supervisor.py runner/notebook_repl.py runner/requirements.txt runner/extra-requirements.txt runner/entrypoint.sh runner/spark-class runner/download_jars.sh internal/runner/files/
+	cp runner/Dockerfile runner/runner.py runner/run_lock.py runner/stream_query.py runner/spark_conf.py runner/unity_catalog.py runner/bundle_task.py runner/notebook_supervisor.py runner/notebook_repl.py runner/clavesa_bots.py runner/clavesa_bots_ranges_v4.txt runner/requirements.txt runner/extra-requirements.txt runner/entrypoint.sh runner/spark-class runner/download_jars.sh internal/runner/files/
 	mkdir -p internal/runner/files/patches && cp runner/patches/*.patch internal/runner/files/patches/
+
+datacenter-ranges: ## Refresh runner/clavesa_bots_ranges_v4.txt (the bot classifier's datacenter IPv4 ranges) from the X4BNet list; commit the result
+	python3 scripts/datacenter-ranges.py
 
 sync-modules: ## Copy modules/ → internal/modules/files/ (tracked .tf/.py/.md/.hcl files only) so `terraform init` resolves embedded modules locally
 	@rm -rf internal/modules/files

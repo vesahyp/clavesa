@@ -62,6 +62,15 @@ COPY unity_catalog.py ${LAMBDA_TASK_ROOT}/
 COPY bundle_task.py ${LAMBDA_TASK_ROOT}/
 COPY notebook_supervisor.py ${LAMBDA_TASK_ROOT}/
 COPY notebook_repl.py ${LAMBDA_TASK_ROOT}/
+
+# The shared bot classifier for web-analytics transforms (ADR-043):
+# `from clavesa_bots import flag_bots`. In site-packages, not the task root,
+# so the Python workers that run its UDFs import it too. crawlerdetect is its
+# long-tail crawler list; its own layer here so the heavy pip layer above
+# stays cached.
+RUN pip install --no-cache-dir crawlerdetect==0.4.3
+COPY clavesa_bots.py clavesa_bots_ranges_v4.txt /var/lang/lib/python3.12/site-packages/
+
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

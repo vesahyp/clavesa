@@ -12,6 +12,11 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.0] — 2026-12-16
+
+- **One bot classifier for every web-analytics pipeline** (ADR-043). The runner image ships `clavesa_bots`: `flag_bots(df, ua="_c10", ip="_c4")` adds `bot_name`, `is_bot` and `is_datacenter` to a transform's CloudFront hits, from the user agent (named crawlers, headless and Playwright browsers, old Chrome, agents with no browser engine) and the client IP (datacenter and hosting ranges, refreshed with `make datacenter-ranges`). Bots are flagged, never dropped. The cloudfront-web-analytics recipe uses it, and its `daily` counts people only.
+- **The tracker is off for a site's own headless runs.** `tracker.js` sends nothing when `window.__PRERENDER__` is set, whatever `TRACKER_CONFIG` says: a Playwright run sets the flag in an init script.
+
 ## [v2.33.1] — 2026-12-16
 
 - **Segments: the member list's CSV never runs a formula.** A cell that starts with `=`, `+`, `-` or `@` is written with a `'` in front, on the page's Download CSV and in `clavesa segments members --csv` (ADR-042, amended).

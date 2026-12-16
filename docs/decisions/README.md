@@ -56,3 +56,4 @@ Each ADR follows this structure:
 | [039](039-segment-props-all-keys.md) | A segment extract keeps every event property key, with no allowlist and no value redaction | Accepted |
 | [040](040-browser-language.md) | The tracker sends the browser language, and segments read it as a built-in visitor property | Accepted |
 | [041](041-known-users.md) | Signed-in users are linked to their browsers, and segments count people with the app's own plan | Accepted |
+| [043](043-shared-bot-classifier.md) | One bot classifier in the runner image flags crawlers, test runs and datacenter scanners for every site | Accepted |
