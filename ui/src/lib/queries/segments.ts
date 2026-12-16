@@ -400,6 +400,9 @@ const MembersZ = z.object({
     )
     .nullish()
     .transform((v) => v ?? []),
+  /** All members, also the ones a truncated list leaves out. */
+  visited: z.number().optional(),
+  no_visit: z.number().optional(),
   truncated: z.boolean().default(false),
 });
 export type EventMembers = z.infer<typeof MembersZ>;

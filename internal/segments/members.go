@@ -6,12 +6,21 @@ package segments
 // account had no visit in the range.
 
 import (
+	"encoding/json"
 	"sort"
+	"strings"
 	"time"
 )
 
 // MaxMembers caps the rows of one member list.
 const MaxMembers = 5000
+
+// MaxMembersBytes caps the size of one member list in a response. The
+// hosted Lambda answers at most 6 MB, the answer's JSON inside a JSON
+// string (each quote and backslash escaped once more), and the rest of
+// the segment answer needs room too: 2.5 MB of members, measured that
+// way, leaves it.
+const MaxMembersBytes = 2_500_000
 
 // MaxMemberFields caps the user-store columns a member carries.
 const MaxMemberFields = 20
@@ -36,9 +45,15 @@ type Member struct {
 
 // EventMembers is the member list of the first segment.
 type EventMembers struct {
-	Columns   []string `json:"columns"`
-	Rows      []Member `json:"rows"`
-	Truncated bool     `json:"truncated,omitempty"`
+	Columns []string `json:"columns"`
+	Rows    []Member `json:"rows"`
+	// Visited and NoVisit count all members, also the ones Truncated
+	// leaves out of Rows.
+	Visited int `json:"visited"`
+	NoVisit int `json:"no_visit"`
+	// Truncated: Rows holds the first members only (MaxMembers rows, or
+	// MaxMembersBytes); `clavesa segments members` lists them all.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // SetUserFields gives the dataset the user store's other columns (the
@@ -54,7 +69,7 @@ func (ds *EventDataset) SetUserFields(cols []string, fields map[string][]string)
 // members lists us (the matching units of scope people): the ones with a
 // visit first, the most visits first, then the no-visit accounts, newest
 // last visit first.
-func (ds *EventDataset) members(us []*unit, end string) *EventMembers {
+func (ds *EventDataset) members(us []*unit, end string, all bool) *EventMembers {
 	last := map[string]int64{}
 	for i := range ds.events {
 		e := &ds.events[i]
@@ -76,6 +91,11 @@ func (ds *EventDataset) members(us []*unit, end string) *EventMembers {
 			m.LastVisit = time.Unix(t, 0).In(ds.loc).Format("2006-01-02 15:04")
 		}
 		out.Rows = append(out.Rows, m)
+		if m.NoVisit {
+			out.NoVisit++
+		} else {
+			out.Visited++
+		}
 	}
 	sort.SliceStable(out.Rows, func(i, j int) bool {
 		a, b := out.Rows[i], out.Rows[j]
@@ -90,8 +110,27 @@ func (ds *EventDataset) members(us []*unit, end string) *EventMembers {
 		}
 		return a.ID < b.ID
 	})
+	if all {
+		return out
+	}
 	if len(out.Rows) > MaxMembers {
 		out.Rows, out.Truncated = out.Rows[:MaxMembers], true
 	}
+	size := 0
+	for i, m := range out.Rows {
+		if size += wireSize(m); size > MaxMembersBytes {
+			out.Rows, out.Truncated = out.Rows[:i], true
+			break
+		}
+	}
 	return out
+}
+
+// wireSize is the size of m in the hosted Lambda's response: its JSON,
+// with each quote and backslash counted twice (the response is a JSON
+// string in the Lambda's own JSON).
+func wireSize(m Member) int {
+	b, _ := json.Marshal(m)
+	s := string(b)
+	return len(b) + strings.Count(s, `"`) + strings.Count(s, `\`) + 1
 }

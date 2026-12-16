@@ -42,7 +42,9 @@ function compare(a: EventMember, b: EventMember, s: Sort): number {
   return (s.desc ? -c : c) || a.id.localeCompare(b.id);
 }
 
-function csvCell(v: string): string {
+/** A cell of the CSV: a value a spreadsheet would run as a formula (=, +, - or @ first) gets a ' in front, as in the CLI. */
+function csvCell(raw: string): string {
+  const v = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
   return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 
@@ -62,11 +64,14 @@ export function MemberList({
   loading,
   stale,
   filename,
+  cli,
 }: {
   members: EventMembers | null | undefined;
   loading: boolean;
   stale: boolean;
   filename: string;
+  /** The CLI command that lists every member of this segment, for a cut list. */
+  cli: string;
 }) {
   const [sort, setSort] = useState<Sort>({ key: "visits", desc: true });
   const [all, setAll] = useState(false);
@@ -86,6 +91,9 @@ export function MemberList({
     ) : null;
   }
   const total = sorted.visited.length + sorted.idle.length;
+  // The whole list's counts: a cut list holds fewer rows.
+  const visitedAll = members.visited ?? sorted.visited.length;
+  const idleAll = members.no_visit ?? sorted.idle.length;
   const download = () => {
     const blob = new Blob([membersCSV(members, [...sorted.visited, ...sorted.idle])], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -136,10 +144,10 @@ export function MemberList({
     <section data-testid="segments-members" aria-label="Members" className={cn("space-y-2", stale && "opacity-60")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-muted-foreground">
-          Members: <span data-testid="segments-members-n">{count(sorted.visited.length)}</span> with a visit
-          {sorted.idle.length > 0 && (
+          Members: <span data-testid="segments-members-n">{count(visitedAll)}</span> with a visit
+          {idleAll > 0 && (
             <>
-              , <span data-testid="segments-members-idle-n">{count(sorted.idle.length)}</span> with no visit in this range
+              , <span data-testid="segments-members-idle-n">{count(idleAll)}</span> with no visit in this range
             </>
           )}
         </h2>
@@ -167,7 +175,7 @@ export function MemberList({
               <tbody data-testid="segments-members-idle">
                 <tr className="border-t-2 border-border bg-muted/30">
                   <th scope="rowgroup" colSpan={cols.length + 2} className="px-2 py-1.5 text-left text-xs font-medium text-muted-foreground">
-                    No visit in this range: {count(sorted.idle.length)} {sorted.idle.length === 1 ? "account" : "accounts"}, not counted in the size
+                    No visit in this range: {count(idleAll)} {idleAll === 1 ? "account" : "accounts"}, not counted in the size
                   </th>
                 </tr>
                 {idle.map(row)}
@@ -186,7 +194,13 @@ export function MemberList({
           Show all ({count(hidden)} more)
         </button>
       )}
-      {members.truncated && <p className="text-xs text-muted-foreground">The first {count(total)} members only.</p>}
+      {members.truncated && (
+        <p data-testid="segments-members-truncated" className="text-sm text-muted-foreground">
+          The list is cut: it shows {count(total)} of {count(visitedAll + idleAll)} members, the ones with the most visits first, to keep the
+          answer under its size limit. Download CSV holds the same {count(total)}. All of them, on the Mac:{" "}
+          <code data-testid="segments-members-cli" className="break-all font-mono text-xs">{cli}</code>
+        </p>
+      )}
     </section>
   );
 }

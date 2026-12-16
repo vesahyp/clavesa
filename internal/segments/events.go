@@ -136,6 +136,10 @@ type EventRequest struct {
 	// Members asks for the member list of the first segment (scope
 	// people only, ADR-042): EventSize.Members.
 	Members bool `json:"members,omitempty"`
+	// AllMembers lifts the member list's caps (MaxMembers,
+	// MaxMembersBytes): the CLI, which has no response limit. Never from
+	// a request body.
+	AllMembers bool `json:"-"`
 }
 
 // Scopes are the units a request can count.
@@ -576,7 +580,7 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 			sz.Next = ds.next(ctx, order, in, seg, sessSource)
 		}
 		if req.Members && len(res.Segments) == 0 {
-			sz.Members = ds.members(in, end)
+			sz.Members = ds.members(in, end, req.AllMembers)
 		}
 		if req.Values != nil && req.Values.Name != "" && len(res.Segments) == 0 {
 			sz.Values = ds.values(ctx, order, in, seg, sessSource, req.Values.Name)

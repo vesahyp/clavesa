@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -57,7 +58,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			req := segments.EventRequest{Scope: "people", Members: true, Days: days, Start: start, End: end, Segments: []segments.EventSegment{seg}}
+			req := segments.EventRequest{Scope: "people", Members: true, AllMembers: true, Days: days, Start: start, End: end, Segments: []segments.EventSegment{seg}}
 			res, err := svc.QueryEventSegments(cmd.Context(), source, req)
 			if err != nil {
 				return err
@@ -94,9 +95,6 @@ Examples:
 			if err := tw.Flush(); err != nil {
 				return err
 			}
-			if m.Truncated {
-				fmt.Printf("The first %d members only.\n", segments.MaxMembers)
-			}
 			return nil
 		},
 	}
@@ -120,19 +118,36 @@ func dash(s string) string {
 
 // WriteMembersCSV writes a member list as CSV: the user store's columns,
 // then last_visit, visits, no_visit and id. The page's Download CSV
-// writes the same header.
+// writes the same header. A cell that a spreadsheet would read as a
+// formula gets a ' in front (csvSafe).
 func WriteMembersCSV(w io.Writer, m *segments.EventMembers) error {
 	cw := csv.NewWriter(w)
 	head := append(append([]string{}, m.Columns...), "last_visit", "visits", "no_visit", "id")
+	for i, h := range head {
+		head[i] = csvSafe(h)
+	}
 	if err := cw.Write(head); err != nil {
 		return err
 	}
 	for _, r := range m.Rows {
 		row := append(append([]string{}, r.Fields...), r.LastVisit, strconv.Itoa(r.Visits), strconv.FormatBool(r.NoVisit), r.ID)
+		for i, v := range row {
+			row[i] = csvSafe(v)
+		}
 		if err := cw.Write(row); err != nil {
 			return err
 		}
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// csvSafe puts a ' before a value that starts with =, +, - or @, so a
+// spreadsheet shows it as text and never runs it as a formula. The
+// user store's values come from the site's users (a name, an email).
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@", rune(v[0])) {
+		return "'" + v
+	}
+	return v
 }

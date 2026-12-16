@@ -12,6 +12,11 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.33.1] — 2026-12-16
+
+- **Segments: the member list's CSV never runs a formula.** A cell that starts with `=`, `+`, `-` or `@` is written with a `'` in front, on the page's Download CSV and in `clavesa segments members --csv` (ADR-042, amended).
+- **Segments: a long member list is cut to fit the answer.** The page gets at most 5,000 members and at most 2.5 MB of them, so the hosted UI stays under its 6 MB response limit. A cut list says so, keeps the counts of the whole list in its heading, and gives the `clavesa segments members` command that lists every member. The CLI is never cut.
+
 ## [v2.33.0] — 2026-12-16
 
 - **Segments: a people segment lists its members** (ADR-042). In scope People the Segments page shows a table of the known users who match the segment: the columns of the app's user store (every column but the user id, such as email and plan), the last visit and the visits in the range. The accounts with no visit in the range come last, under their own heading. Sort by any column, and Download CSV. The same list on the CLI: `clavesa segments members --source <slug> --segment <json> [--csv|--json]`, and in the API with `"members": true` on a v2 query in scope people. The hosted UI lists the same members, for the viewers of that workspace. Deploy the hosted Lambda before the SPA: an older Lambda answers 400 to `members`.

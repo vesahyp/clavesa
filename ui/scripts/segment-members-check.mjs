@@ -15,6 +15,8 @@
 // put in the Cognito group "all" for the run only (PROFILE, default
 // personal). The tokens are never printed.
 //
+// The screenshots black out the email cells (MASK_COLS, default email).
+//
 // SHOTS_ONLY=1 takes the same screenshots and checks nothing about the
 // list: the "before" shots of a build without it.
 //
@@ -43,6 +45,10 @@ const WS = process.env.WS || "omatienoo-traffic";
 const PROFILE = process.env.PROFILE || "personal";
 const OUT = (process.env.OUT || `${REPO}.shots/segment-members${HOSTED ? "-hosted" : ""}/`).replace(/\/?$/, "/");
 const WAIT_MS = Number(process.env.WAIT_MS || "180000");
+// Columns blacked out in the screenshots, which go into docs/reviews:
+// real customers' emails stay out of git. MASK_COLS= masks nothing.
+const MASK_COLS = (process.env.MASK_COLS ?? "email").split(",").filter(Boolean);
+const shot = (page, path) => page.screenshot({ path, mask: MASK_COLS.map((c) => page.locator(`td[data-col="${c}"]`)) });
 
 const iphone = devices["iPhone 16"];
 if (!iphone) throw new Error('playwright has no "iPhone 16" device descriptor');
@@ -155,13 +161,14 @@ async function openPlanSegment(ctx) {
   return page;
 }
 
-// The member list's heading at the top of the view, under the sticky
-// summary bar.
-async function showList(page) {
-  await page.getByTestId("segments-members").evaluate((el) => el.scrollIntoView({ block: "start" }));
-  const box = await page.getByTestId("segments-members").boundingBox();
-  if (box) await page.mouse.move(box.x + 10, box.y + 10);
-  await page.mouse.wheel(0, -220);
+// One view for every screenshot, before and after: the page from its
+// top, unscrolled, in a tall viewport (SHOT_H), once the size and the
+// breakdown have loaded. A page without the list is shorter and ends
+// earlier in the same frame.
+async function showList(page, size) {
+  await waitText(page.getByTestId("segments-size-a-n"), size);
+  await page.getByTestId("segments-top-languages").waitFor({ timeout: WAIT_MS });
+  await page.evaluate(() => window.scrollTo(0, 0));
   await sleep(400);
 }
 
@@ -209,7 +216,7 @@ try {
   }
 
   // iPhone 16.
-  const phone = await browser.newContext({ ...iphone, colorScheme: "dark", reducedMotion: "reduce", acceptDownloads: true });
+  const phone = await browser.newContext({ ...iphone, viewport: { width: iphone.viewport.width, height: 2400 }, colorScheme: "dark", reducedMotion: "reduce", acceptDownloads: true });
   if (tok) await plantSession(phone, tok);
   const page = await openPlanSegment(phone);
   if (!SHOTS_ONLY) {
@@ -228,8 +235,8 @@ try {
     if (rows !== seg.visitors || idleRows !== (seg.no_visit ?? 0)) fail(`page: ${rows} + ${idleRows} rows, want ${seg.visitors} + ${seg.no_visit ?? 0}`);
     const plans = await page.locator('[data-testid="segments-members-table"] td[data-col="plan"]').allInnerTexts();
     if (plans.some((p) => p.trim() !== PLAN)) fail(`page: a row whose plan is not ${PLAN}`);
-    await showList(page);
-    await page.screenshot({ path: `${OUT}1-phone-members.png` });
+    await showList(page, seg.visitors);
+    await shot(page, `${OUT}1-phone-members.png`);
 
     // Sort: a second column of the store (plan_since on omatienoo), up then down.
     const sortCol = m.columns.find((c) => c !== "plan") ?? "last_visit";
@@ -261,22 +268,19 @@ try {
     const ids = new Set(m.rows.map((r) => r.id));
     if (lines.slice(1).some((l) => !ids.has(l.split(",").at(-1)))) fail("CSV: a row that is not a member");
   } else {
-    await sleep(4000);
-    await page.screenshot({ path: `${OUT}1-phone-members.png` });
+    await showList(page, seg.visitors);
+    await shot(page, `${OUT}1-phone-members.png`);
   }
 
   // Desktop, the whole list in view.
-  const desk = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "light", reducedMotion: "reduce" });
+  const desk = await browser.newContext({ viewport: { width: 1280, height: 2600 }, colorScheme: "light", reducedMotion: "reduce" });
   if (tok) await plantSession(desk, tok);
   const dp = await openPlanSegment(desk);
   if (!SHOTS_ONLY) {
     await waitText(dp.getByTestId("segments-members-n"), seg.visitors);
-    await showList(dp);
-  } else {
-    await sleep(4000);
-    await dp.mouse.wheel(0, 1400);
   }
-  await dp.screenshot({ path: `${OUT}2-desktop-members.png` });
+  await showList(dp, seg.visitors);
+  await shot(dp, `${OUT}2-desktop-members.png`);
 } catch (e) {
   fail(String(e.message).split("\n")[0]);
 } finally {

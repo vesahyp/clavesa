@@ -249,6 +249,7 @@ export function Segments() {
             members={mq.data?.segments[0]?.members}
             loading={mq.isPending}
             stale={mq.isPlaceholderData || mq.data?.scope !== "people"}
+            cli={`clavesa segments members --source ${source.slug} --start ${mq.data?.range.start ?? ""} --end ${mq.data?.range.end ?? ""} --segment '${JSON.stringify(a)}' --csv`}
             filename={`members-${source.slug}-${mq.data?.range.start ?? ""}-${mq.data?.range.end ?? ""}.csv`}
           />
         )}

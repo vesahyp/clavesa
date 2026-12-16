@@ -2,6 +2,9 @@ package segments
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +92,64 @@ func TestMembersLastVisitBeforeRange(t *testing.T) {
 func TestMembersOnlyPeople(t *testing.T) {
 	if err := ValidateEventRequest(EventRequest{Members: true, Segments: []EventSegment{{}}}); err == nil {
 		t.Error("members in scope visitors: no error")
+	}
+}
+
+// A list over MaxMembersBytes is cut in the response, with the totals
+// of the whole list; AllMembers (the CLI) keeps every member.
+func TestMembersSizeCap(t *testing.T) {
+	users := map[string]string{}
+	fields := map[string][]string{}
+	cols := make([]string, MaxMemberFields)
+	for j := range cols {
+		cols[j] = fmt.Sprintf("c%d", j)
+	}
+	long := strings.Repeat(`"<x`, MaxValueLen/3)
+	for i := 0; i < 1500; i++ {
+		id := fmt.Sprintf("u%04d", i)
+		users[id] = "paid"
+		f := make([]string, len(cols))
+		for j := range f {
+			f[j] = long
+		}
+		fields[id] = f
+	}
+	ds := NewEventDataset([]Event{{V: "b", S: "s", T: ts("2026-12-01", 1), E: "pageview", P: "/"}}, "", nil)
+	ds.SetUsers(users)
+	ds.SetUserFields(cols, fields)
+	m := membersOf(t, ds, EventSegment{})
+	if !m.Truncated || len(m.Rows) == 0 || len(m.Rows) >= 1500 {
+		t.Fatalf("truncated %v, %d rows", m.Truncated, len(m.Rows))
+	}
+	if m.Visited != 0 || m.NoVisit != 1500 {
+		t.Errorf("totals %d + %d, want 0 + 1500", m.Visited, m.NoVisit)
+	}
+	size := 0
+	for _, r := range m.Rows {
+		size += wireSize(r)
+	}
+	if size > MaxMembersBytes {
+		t.Errorf("%d bytes > %d", size, MaxMembersBytes)
+	}
+	// The measure covers the envelope: the JSON, then that JSON as a
+	// JSON string.
+	b, _ := json.Marshal(m.Rows)
+	env, _ := json.Marshal(string(b))
+	if len(env) > size+len(m.Rows)+2 {
+		t.Errorf("envelope %d bytes, measured %d", len(env), size)
+	}
+
+	res, err := ds.Evaluate(context.Background(), EventRequest{Start: "2026-12-01", End: "2026-12-01", Scope: "people", Members: true, AllMembers: true, Segments: []EventSegment{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all := res.Segments[0].Members; all.Truncated || len(all.Rows) != 1500 {
+		t.Errorf("AllMembers: truncated %v, %d rows", all.Truncated, len(all.Rows))
+	}
+	// AllMembers never comes from a request body.
+	var req EventRequest
+	_ = json.Unmarshal([]byte(`{"members":true,"AllMembers":true,"all_members":true}`), &req)
+	if req.AllMembers {
+		t.Error("AllMembers set from JSON")
 	}
 }

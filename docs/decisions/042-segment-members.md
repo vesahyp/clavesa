@@ -22,11 +22,14 @@ themselves: who they are, when each one last came, and how often.
 
 1. **A request can ask for the members.** `members: true` on a v2 query
    in scope people answers with `members` on the first segment: the
-   known users who match it, at most 5,000. In another scope it is an
-   error. It is the same query (POST /segments/query, allowed in
-   read-only mode), so the member list has the workspace boundary of
-   every segment answer: one workspace's data, for the viewers of that
-   workspace only.
+   known users who match it. In another scope it is an error. The
+   answer holds at most 5,000 members and at most 2.5 MB of them,
+   measured as the hosted Lambda sends them (its response limit is
+   6 MB); a cut list says so, with the counts of the whole list, and the
+   CLI lists every member. *Amended 2026-12-16 (v2.33.1).* It is the
+   same query (POST /segments/query, allowed in read-only mode), so the
+   member list has the workspace boundary of every segment answer: one
+   workspace's data, for the viewers of that workspace only.
 2. **A member is a known user.** One row per person of ADR-041 (a user
    id on the events, or a user of the store): the user store's columns,
    the last visit (the newest event up to the range's end, in the
@@ -51,13 +54,15 @@ themselves: who they are, when each one last came, and how often.
    under the breakdown: sort by any column, Download CSV. On the CLI,
    `clavesa segments members` with `--csv` and `--json` (ADR-015). Both
    write the same CSV columns: the store's columns, then `last_visit`,
-   `visits`, `no_visit`, `id`.
+   `visits`, `no_visit`, `id`. A cell that starts with `=`, `+`, `-` or
+   `@` gets a `'` in front, so a spreadsheet never runs it as a formula
+   (v2.33.1).
 
 ## Consequences
 
 - "Plan is paid, not signed in for 30 days" becomes a list of accounts
-  to write to, as soon as the site's user export has an email column.
-  omatienoo's export has only `plan` and `plan_since` today.
+  to write to, when the site's user export has an email column.
+  omatienoo's export has one since 2026-12-16.
 - A deploy of the hosted UI must put the Lambda before the SPA: a
   Lambda from before this ADR answers 400 to `members`.
 - The members query runs the segment again with the list; the page asks

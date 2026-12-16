@@ -255,7 +255,7 @@ segment-people-check: build ## Segments on a real workspace: People (known users
 	cd ui && npx playwright install chromium
 	node ui/scripts/people-count-check.mjs
 
-segment-members-check: build ## The member list of a segment (ADR-042) on a real workspace: in scope People under Plan is $$PLAN the page lists the API's members, all of that plan, the ones with a visit first and the accounts with no visit apart, counts equal to the size and its no-visit line, a column sorts, Download CSV has the same rows (iPhone 16 and desktop) → .shots/segment-members/ (WS_DIR=~/Repositories/omatienoo/analytics/clavesa, SOURCE=map-events, PLAN=paid, OUT, BASE_URL; SHOTS_ONLY=1 for screenshots of a build without the list); HOSTED=1 checks https://ui.clavesa.dev/w/$$WS/segments as the check user in group all for the run only (WS=omatienoo-traffic, PROFILE=personal)
+segment-members-check: build ## The member list of a segment (ADR-042) on a real workspace: in scope People under Plan is $$PLAN the page lists the API's members, all of that plan, the ones with a visit first and the accounts with no visit apart, counts equal to the size and its no-visit line, a column sorts, Download CSV has the same rows (iPhone 16 and desktop) → .shots/segment-members/ (WS_DIR=~/Repositories/omatienoo/analytics/clavesa, SOURCE=map-events, PLAN=paid, OUT, BASE_URL; SHOTS_ONLY=1 for screenshots of a build without the list; the screenshots black out MASK_COLS=email, MASK_COLS= shows all); HOSTED=1 checks https://ui.clavesa.dev/w/$$WS/segments as the check user in group all for the run only (WS=omatienoo-traffic, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/segment-members-check.mjs
 
