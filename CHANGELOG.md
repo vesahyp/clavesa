@@ -12,6 +12,12 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.2] — 2026-12-16
+
+- **A session is one bot verdict** (ADR-043 update). With `flag_bots(..., session=, event=)`, when one hit of a session has a bot user agent (a Playwright run's unload beacons carry `HeadlessChrome`, for example), every hit of the session is that bot. On v2.34.1 such a session was counted as a bot and as a person.
+- **A row with no session keeps the v2.34.0 rule.** With `session=`, a row whose session is null (a page request, not a beacon) has no second signal, so a datacenter IP alone makes it a bot again. On v2.34.1 such a row was never a datacenter bot (tennis-courts: 325 page fetches in 31 days).
+- The cloudfront-web-analytics recipe says that `interaction_events` must not name events that fire on load or on a timer without input: a scanner sends those too.
+
 ## [v2.34.1] — 2026-12-16
 
 - **A datacenter IP alone no longer makes a bot when the session is known** (ADR-043 update). Consumer VPNs and corporate proxies leave from hosting ranges, so `flag_bots(..., session=, event=)` needs a second signal: Chrome older than 100 on that hit, or a session with at most one page view and no `click`, `scroll`, `inp` or `email_click` (`interaction_events=` adds a site's own). Without `session=` and `event=` (the default) a datacenter IP alone stays a bot, as in v2.34.0, so no pipeline's counts move on upgrade, and the run prints a warning line that names the fix, in the run log and in the CLI output. Chrome older than 100 from a non-datacenter IP is no longer a bot. On tennis-courts' history every launch-day scanner stays a bot either way.

@@ -301,6 +301,10 @@ A datacenter IP alone is not a bot when the transform gives the session: consume
 beacons = flag_bots(..., interaction_events=("filter", "day"))
 ```
 
+Pass only events that need a person's input: a click, a key, a tap. An event that fires on load or on a timer with no input (a "the page was seen" event, a link check that runs by itself) is sent by a scanner too, so it lets the scanner through as a person.
+
+The verdict is per session. When one hit of a session has a bot user agent (a headless browser, for example), every hit of that session is that bot, so a session is never counted both as a bot and as a person. A row with no session (a page request, not a beacon) has no second signal, so a datacenter IP alone makes it a bot.
+
 The IP ranges are a datacenter list (X4BNet, without Apple's iCloud Private Relay egress) refreshed with `make datacenter-ranges` in the clavesa repo and shipped in each release.
 
 Your own test runs are the other half. A headless run of your site that does not test the beacons sets `window.__PRERENDER__` in an init script, and the tracker sends nothing ([web-tracker](../../web-tracker/README.md#enabled)). A run that does test the beacons tags its user agent with a token of its own, and the transform passes the token on:

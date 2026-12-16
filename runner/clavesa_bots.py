@@ -30,8 +30,14 @@ v2.34.0 rule stays: a datacenter IP alone makes a bot, and flag_bots
 writes one warning line that names the fix. So no caller loses its
 scanner flags when its runner moves to this version.
 
+A hit with no session (session column null: a page request, not a beacon)
+has no second signal, so the v2.34.0 rule holds for it: a datacenter IP
+alone makes a bot.
+
 An automation user agent (headless, Playwright, a named crawler) is a bot
-on its own, from any IP.
+on its own, from any IP. With session=, the verdict is per session: when
+one hit of a session has a bot user agent, every hit of that session is a
+bot, so one session never counts as both a bot and a person.
 
 The rules come from the sites that learned them:
 
@@ -305,7 +311,10 @@ def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None =
     then a datacenter IP alone makes a bot (the v2.34.0 rule) and one
     warning line names the fix. A name given for a column the frame does
     not have is an error, not a silent skip. interaction_events: the site's own events
-    that only a person causes, beside INTERACTION_EVENTS. The IP column is
+    that only a person causes, beside INTERACTION_EVENTS: never an event
+    that fires on load or on a timer without input, which a scanner sends
+    too. With session=, a row whose session is null gets the v2.34.0 rule,
+    and a bot user agent on one hit makes the whole session a bot. The IP column is
     the caller's to drop."""
     from pyspark.sql import Window
     from pyspark.sql import functions as F
@@ -330,12 +339,22 @@ def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None =
     name = F.col(tmp + ".bot_name")
     if session and event:
         w = Window.partitionBy(F.col(session))
+        has_sid = F.col(session).isNotNull()
         acts = list(INTERACTION_EVENTS) + [e for e in interaction_events if e]
         pageviews = F.sum(F.when(F.col(event) == "pageview", 1).otherwise(0)).over(w)
         interactions = F.sum(F.when(F.col(event).isin(acts), 1).otherwise(0)).over(w)
         dc_session = F.max(F.col("is_datacenter").cast("int")).over(w) == 1
-        scanner = F.col(session).isNotNull() & dc_session & (pageviews <= 1) & (interactions == 0)
-        name = F.when(name != "", name).when(scanner, F.lit("datacenter")).otherwise(F.lit(""))
+        scanner = has_sid & dc_session & (pageviews <= 1) & (interactions == 0)
+        # One verdict per session: when one hit has a bot user agent, every
+        # hit of the session is that bot (max picks one name when several).
+        session_name = F.max(name).over(w)
+        name = (F.when(name != "", name)
+                .when(has_sid & (session_name != ""), session_name)
+                .when(scanner, F.lit("datacenter"))
+                # A hit with no session (a page request, not a beacon) has
+                # no second signal: the v2.34.0 rule.
+                .when(~has_sid & F.col("is_datacenter"), F.lit("datacenter"))
+                .otherwise(F.lit("")))
     else:
         name = F.when(name != "", name).when(F.col("is_datacenter"), F.lit("datacenter")).otherwise(F.lit(""))
     return (

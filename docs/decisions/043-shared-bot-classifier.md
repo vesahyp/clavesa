@@ -125,3 +125,30 @@ filter. Its `look` fires on render and does not count. With tennis'
 committed call (no session columns) the numbers are those of v2.34.0 on
 every day (8; 80), with the warning. The 34 at launch counted before any
 fix.
+
+## Update (2026-12-16, v2.34.2): one verdict per session, and rows with no session
+
+A review of tennis-courts on v2.34.1 found two faults in the session rule.
+
+1. **A session was both a bot and a person.** The user-agent verdict was
+   per hit, but the datacenter rule per session. A Playwright run that
+   emulates an iPhone sends most beacons with the iPhone agent and its
+   unload beacons with the real `HeadlessChrome` agent, so those hits were
+   bot rows and the rest human rows. Now, with `session=`, when one hit of
+   a session has a bot user agent, every hit of the session is that bot.
+2. **A page request with no session was never a datacenter bot.** The
+   session rule needs a session id, and a site that classifies its page
+   requests with its beacons gives them a null session. A datacenter page
+   fetch with a browser agent then had no rule. A row with a null session
+   has no second signal, so it gets the v2.34.0 rule: a datacenter IP
+   alone makes a bot.
+
+`interaction_events` must name only events that need a person's input.
+An event that fires on load or on a timer without input is sent by a
+scanner too (tennis' `look` and `link` let scanners through).
+
+On tennis-courts' logs (2026-11-16 to 2026-12-16, tennis' committed
+`events.py` at 036b5f8): one session with bot and human rows on v2.34.1
+(2026-12-16, the Playwright shape above) and none on v2.34.2; 325
+datacenter page fetches are bots again; human sessions 82 on v2.34.1 and
+81 on v2.34.2 (the split session).

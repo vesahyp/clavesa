@@ -99,6 +99,45 @@ class FlagBotsSpark(unittest.TestCase):
         added = set(cb.flag_bots(df, session="sid", event="e").columns) - set(df.columns)
         self.assertEqual(added, {"bot_name", "is_bot", "is_datacenter"})
 
+    def test_a_bot_user_agent_makes_the_whole_session_a_bot(self):
+        # tennis 2026-11-16 (sid 6a7e6cf2 and others): HeadlessChrome sent
+        # some beacons of a session and a plain Chrome agent the others. On
+        # v2.34.1 the session was both bot rows and human rows.
+        rows = [
+            ("s1", "session_start", HOME, HEADLESS), ("s1", "pageview", HOME, CHROME),
+            ("s1", "click", HOME, CHROME), ("s1", "pageview", HOME, CHROME),
+            # s2: a person on the same network, not touched by s1.
+            ("s2", "pageview", HOME, CHROME), ("s2", "scroll", HOME, CHROME),
+        ]
+        df = self.spark.createDataFrame(rows, ["sid", "e", "c_ip", "ua"])
+        out = cb.flag_bots(df, session="sid", event="e").collect()
+        s1 = [r for r in out if r["sid"] == "s1"]
+        self.assertEqual({r["bot_name"] for r in s1}, {"headless browser"})
+        self.assertTrue(all(r["is_bot"] for r in s1))
+        self.assertTrue(all(r["bot_name"] == "" for r in out if r["sid"] == "s2"))
+
+    def test_rows_with_no_session_keep_the_v2_34_0_rule(self):
+        # tennis builds sid on beacons only: a page request has sid null. A
+        # datacenter page fetch with a browser agent is a bot (328 crawl rows
+        # in 31 days were people on v2.34.1).
+        rows = [
+            (None, None, GCP, CHROME),      # datacenter page fetch: a bot
+            (None, None, HOME, CHROME),     # a person's page request
+            (None, None, MULLVAD, CHROME),  # no session, so no second signal
+            (None, None, HOME, HEADLESS),   # a bot user agent, as always
+            # A VPN reader with a session stays a person, and a null sid
+            # does not join the rows above into one session.
+            ("s1", "pageview", MULLVAD, CHROME), ("s1", "pageview", MULLVAD, CHROME),
+        ]
+        df = self.spark.createDataFrame(rows, "sid string, e string, c_ip string, ua string")
+        out = cb.flag_bots(df, session="sid", event="e").collect()
+        got = {(r["sid"], r["c_ip"], r["ua"]): r["bot_name"] for r in out}
+        self.assertEqual(got[(None, GCP, CHROME)], "datacenter")
+        self.assertEqual(got[(None, HOME, CHROME)], "")
+        self.assertEqual(got[(None, MULLVAD, CHROME)], "datacenter")
+        self.assertEqual(got[(None, HOME, HEADLESS)], "headless browser")
+        self.assertEqual(got[("s1", MULLVAD, CHROME)], "")
+
     def test_a_named_column_that_is_missing_is_an_error(self):
         df = self.raw([(GCP, "/t.gif", CHROME)])
         with self.assertRaises(ValueError):
