@@ -21,23 +21,39 @@ datacenter IP is a bot only with
 
   - an old browser (Chrome below 100) from that IP, or
   - a session that saw at most one page view and sent no interaction
-    event (click, scroll, inp, email_click, plus the site's own
+    event (click, scroll, inp, plus the site's own
     interaction_events). That is the scanner shape: tennis' launch-day
     scanners loaded one page each in same-minute bursts and did nothing.
+  - with viewport=, a session whose window is a headless driver's default
+    (HEADLESS_VIEWPORTS: 800x600, 1280x720), whatever it did.
+
+A user agent that says "Edge/<n>" (EdgeHTML) beside Chrome newer than 70
+is forged, a "headless browser" from any IP: EdgeHTML ended at Chrome/70.
+So is "Chrome/<n>.<n>" with no third version part.
+
+With webdriver=, a hit whose browser reported navigator.webdriver true
+(the tracker's wd=1 on session_start) is a "headless browser" from any
+IP: WebDriver, Playwright and Puppeteer set it, and a person's browser
+does not. With session= it spreads to the whole session.
 
 Without the session columns (raw log lines, or one hit in bot_name()) the
 v2.34.0 rule stays: a datacenter IP alone makes a bot, and flag_bots
 writes one warning line that names the fix. So no caller loses its
 scanner flags when its runner moves to this version.
 
-A hit with no session (session column null: a page request, not a beacon)
-has no second signal, so the v2.34.0 rule holds for it: a datacenter IP
-alone makes a bot.
+A hit with no session (session column null or empty: a page request, not a
+beacon) has no second signal, so the v2.34.0 rule holds for it: a
+datacenter IP alone makes a bot.
 
 An automation user agent (headless, Playwright, a named crawler) is a bot
-on its own, from any IP. With session=, the verdict is per session: when
-one hit of a session has a bot user agent, every hit of that session is a
-bot, so one session never counts as both a bot and a person.
+on its own, from any IP. With session=, automation is a verdict per
+session: when one hit of a session is a "headless browser" (an automation
+token, a site's extra_tokens, a Playwright iPhone descriptor, no engine),
+every hit of that session is a "headless browser". A Playwright run that
+emulates an iPhone sends its unload beacons with the real HeadlessChrome
+agent, and the session must not count as both a bot and a person. Other
+verdicts (no user agent, an old Chrome from a datacenter IP, a named
+crawler) stay on their own hit.
 
 The rules come from the sites that learned them:
 
@@ -134,6 +150,19 @@ _CHROME_RE = re.compile(r"Chrome/(\d+)")
 # "iPhone OS 15_0"). A real iPhone never sends that pair: Safari 26 and later
 # freeze the OS token at 18_x, and older Safari matches its iOS.
 _IOS_RE = re.compile(r"iPhone OS (\d+)_.*Version/(\d+)")
+# EdgeHTML, the engine of the old Edge, sent "Edge/<n>" and ended at
+# Chrome/70 in its agent; Chromium Edge sends "Edg/". So "Edge/" beside a
+# newer Chrome is a forged agent: Puppeteer clicks on clavesa.dev from Google
+# Cloud sent Chrome/125 with Edge/12.246 (2026-10 and 11, the same IPs on
+# tennis).
+_EDGE_RE = re.compile(r"\bEdge/\d")
+EDGEHTML_LAST_CHROME = 70
+# Chrome writes four version parts (Chrome/131.0.6778.85, or Chrome/131.0.0.0
+# since the reduced agent), Chromium browsers too. "Chrome/131.0" with no
+# third part is a hand-made agent: Playwright on clavesa.dev from
+# 2a10:a5c0:fd:700::/64 (2026-12-12), and page requests with no beacon from
+# scanners on all five sites (2026-09 to 12).
+_TWO_PART_CHROME_RE = re.compile(r"\bChrome/\d+\.\d+(?![.\d])")
 # Every real browser names its engine. "Mozilla/5.0 (iPhone)" with nothing
 # after it was a hand-made test agent (tennis, 2026-11-16).
 _ENGINES = ("applewebkit", "gecko", "trident", "presto")
@@ -161,10 +190,19 @@ EXTRA_V4 = (
     "142.111.0.0/16",
 )
 
+# The default window of the two headless drivers: Puppeteer 800x600,
+# Playwright 1280x720 (the tracker's vw x vh on session_start). A person
+# has that window too, so it is only a second signal for a datacenter IP:
+# on clavesa.dev all datacenter sessions that clicked or scrolled with one
+# of these sizes were Puppeteer or Playwright (2026-09 to 11).
+HEADLESS_VIEWPORTS = ("800x600", "1280x720")
+
 # The tracker's events that only a person causes: a click, a scroll past a
-# depth mark, an interaction latency (INP is reported only after input), a
-# mailto click. A site adds its own in flag_bots(interaction_events=...).
-INTERACTION_EVENTS = ("click", "scroll", "inp", "email_click")
+# depth mark after a person's input, an interaction latency (INP is reported
+# only after input). Not email_click: the tracker sends it at init when the
+# URL has ?em=, with no input, so a scanner that fetches a campaign link sends
+# it too. A site adds its own in flag_bots(interaction_events=...).
+INTERACTION_EVENTS = ("click", "scroll", "inp")
 
 SESSION_WARNING = (
     "[clavesa] WARNING clavesa_bots: flag_bots ran without session= and event=, so every "
@@ -238,6 +276,12 @@ def _automation_ua(ua: str) -> bool:
     low = ua.lower()
     if low.startswith("mozilla/") and not any(e in low for e in _ENGINES):
         return True
+    if _TWO_PART_CHROME_RE.search(ua):
+        return True
+    if _EDGE_RE.search(ua):
+        c = _CHROME_RE.search(ua)
+        if c and int(c.group(1)) > EDGEHTML_LAST_CHROME:
+            return True
     m = _IOS_RE.search(ua)
     if m:
         os_major, safari_major = int(m.group(1)), int(m.group(2))
@@ -301,7 +345,8 @@ def session_is_bot(datacenter: bool, pageviews: int, interactions: int) -> bool:
 
 def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None = None,
               event: str | None = None, extra_tokens: tuple[str, ...] = (),
-              interaction_events: tuple[str, ...] = ()):
+              interaction_events: tuple[str, ...] = (), viewport: str | None = None,
+              webdriver: str | None = None):
     """df plus bot_name, is_bot and is_datacenter.
 
     ua, ip: the user-agent and client-IP columns (ip=None when there is
@@ -313,18 +358,29 @@ def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None =
     not have is an error, not a silent skip. interaction_events: the site's own events
     that only a person causes, beside INTERACTION_EVENTS: never an event
     that fires on load or on a timer without input, which a scanner sends
-    too. With session=, a row whose session is null gets the v2.34.0 rule,
-    and a bot user agent on one hit makes the whole session a bot. The IP column is
-    the caller's to drop."""
+    too. With session=, a row whose session is null or empty gets the
+    v2.34.0 rule, and one "headless browser" hit makes every hit of its
+    session a "headless browser". viewport: optional, with session=, a
+    column with the window as "<vw>x<vh>" (the tracker's vw and vh on
+    session_start, null on other rows): a datacenter session with a
+    HEADLESS_VIEWPORTS size is a bot whatever it did.
+    webdriver: optional,
+    a column that is 1 or true when the browser reported
+    navigator.webdriver (the tracker's wd on session_start, null
+    elsewhere): that hit is a "headless browser", and with session= its
+    whole session. The IP column is the caller's to drop."""
     from pyspark.sql import Window
     from pyspark.sql import functions as F
     from pyspark.sql.types import BooleanType, StringType, StructField, StructType
 
-    for what, col in (("ua", ua), ("ip", ip), ("session", session), ("event", event)):
+    for what, col in (("ua", ua), ("ip", ip), ("session", session), ("event", event), ("viewport", viewport),
+                      ("webdriver", webdriver)):
         if col and col not in df.columns:
             raise ValueError(f"flag_bots: {what}={col!r} is not a column of the frame ({', '.join(df.columns)})")
     if bool(session) != bool(event):
         raise ValueError("flag_bots: the session rule needs both session= and event=")
+    if viewport and not session:
+        raise ValueError("flag_bots: viewport= is a session signal and needs session= and event=")
     if ip and not session:
         # The v2.34.0 rule stays (a datacenter IP alone is a bot), so VPN
         # readers count as bots. Loud, so the site moves to the session rule.
@@ -337,19 +393,32 @@ def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None =
     out = df.withColumn(tmp, hit_udf(F.col(ua), ip_col))
     out = out.withColumn("is_datacenter", F.col(tmp + ".is_datacenter"))
     name = F.col(tmp + ".bot_name")
+    if webdriver:
+        # The browser said it is driven by automation.
+        driven = F.lower(F.col(webdriver).cast("string")).isin("1", "true")
+        name = F.when(driven, F.lit("headless browser")).otherwise(name)
     if session and event:
         w = Window.partitionBy(F.col(session))
-        has_sid = F.col(session).isNotNull()
+        # An empty session id is no session: it would join every such hit
+        # of every day into one session.
+        has_sid = F.col(session).isNotNull() & (F.col(session) != "")
         acts = list(INTERACTION_EVENTS) + [e for e in interaction_events if e]
         pageviews = F.sum(F.when(F.col(event) == "pageview", 1).otherwise(0)).over(w)
         interactions = F.sum(F.when(F.col(event).isin(acts), 1).otherwise(0)).over(w)
         dc_session = F.max(F.col("is_datacenter").cast("int")).over(w) == 1
-        scanner = has_sid & dc_session & (pageviews <= 1) & (interactions == 0)
-        # One verdict per session: when one hit has a bot user agent, every
-        # hit of the session is that bot (max picks one name when several).
-        session_name = F.max(name).over(w)
-        name = (F.when(name != "", name)
-                .when(has_sid & (session_name != ""), session_name)
+        passive = (pageviews <= 1) & (interactions == 0)
+        if viewport:
+            # A headless driver's default window: a bot even when it clicks.
+            headless_size = F.max(F.col(viewport).isin(list(HEADLESS_VIEWPORTS)).cast("int")).over(w) == 1
+            passive = passive | headless_size
+        scanner = has_sid & dc_session & passive
+        # One verdict per session: when one hit has an automation user agent
+        # (a Playwright run's unload beacons carry HeadlessChrome), every hit
+        # of the session is a headless browser. Only automation spreads: a
+        # missing agent or an IP-dependent old Chrome stays on its own hit.
+        automated = F.max((name == "headless browser").cast("int")).over(w) == 1
+        name = (F.when(has_sid & automated, F.lit("headless browser"))
+                .when(name != "", name)
                 .when(scanner, F.lit("datacenter"))
                 # A hit with no session (a page request, not a beacon) has
                 # no second signal: the v2.34.0 rule.

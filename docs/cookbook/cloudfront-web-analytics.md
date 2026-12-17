@@ -115,15 +115,23 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
     )
     # Crawlers, headless browsers and datacenter scanners, from the user
     # agent, the client IP and the session's shape (a datacenter IP counts
-    # only for a session of one page view with no click or scroll).
+    # only for a session of one page view with no click or scroll, or with
+    # a headless driver's default window), and navigator.webdriver.
     beacons = flag_bots(
-        beacons.withColumn("e", F.col("q")["e"]).withColumn("sid", F.col("q")["sid"]),
-        ua="_c10", ip="_c4", session="sid", event="e",
-    )
+        # sid= with no value parses as "", which is no session (as for aid).
+        beacons.withColumn("e", F.col("q")["e"]).withColumn("sid", F.expr("nullif(q['sid'], '')"))
+        # The window, on session_start only: "1280x720".
+        .withColumn("viewport", F.expr(
+            "CASE WHEN q['e'] = 'session_start' AND nullif(q['vw'], '') IS NOT NULL "
+            "AND nullif(q['vh'], '') IS NOT NULL THEN concat(q['vw'], 'x', q['vh']) END"))
+        # wd=1 on session_start: the browser reports navigator.webdriver.
+        .withColumn("webdriver", F.expr("nullif(q['wd'], '')")),
+        ua="_c10", ip="_c4", session="sid", event="e", viewport="viewport", webdriver="webdriver",
+    ).drop("viewport", "webdriver")
 
     events = beacons.select(
         F.col("q")["e"].alias("event"),
-        F.col("q")["sid"].alias("session_id"),
+        F.expr("nullif(q['sid'], '')").alias("session_id"),
         F.col("q")["uid"].alias("visitor_id"),
         # aid: the signed-in user's own id, set by the site with
         # __clvtracker.setAuthId(id) (an app user id such as the Cognito sub,
@@ -293,9 +301,9 @@ A new site's first visitors are mostly not people. On the launch day of one site
 - `is_bot`: `bot_name` is not empty. The human numbers filter on it, as `daily` does; the bot rows stay for the crawler story.
 - `is_datacenter`: the client IP is in a hosting or cloud range. The IP itself is read for the check and never kept.
 
-The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version) and agents that name no browser engine. These are bots from any IP.
+The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version), agents that name no browser engine, a forged old Edge (`Edge/<n>` beside Chrome newer than 70: EdgeHTML ended at Chrome/70), and a Chrome version with two parts (`Chrome/131.0`: every Chromium browser writes four). With `webdriver=`, a session whose browser reported `navigator.webdriver` (the tracker's `wd=1` on `session_start`, set by WebDriver, Playwright and Puppeteer) is a headless browser. These are bots from any IP.
 
-A datacenter IP alone is not a bot when the transform gives the session: consumer VPNs and corporate proxies leave from hosting ranges, and the people behind them are real. With `session=` and `event=` it needs a second signal: Chrome older than 100 on that hit, or a session that saw at most one page view and sent no `click`, `scroll`, `inp` or `email_click`. That is why this recipe passes the session and event columns. A site whose own events also mean a person was there passes them on:
+A datacenter IP alone is not a bot when the transform gives the session: consumer VPNs and corporate proxies leave from hosting ranges, and the people behind them are real. With `session=` and `event=` it needs a second signal: Chrome older than 100 on that hit, or a session that saw at most one page view and sent no `click`, `scroll` or `inp`, or, with `viewport=`, a session whose window is a headless driver's default (Puppeteer's 800x600, Playwright's 1280x720) whatever it did. That is why this recipe passes the session, event, viewport and webdriver columns. A person at home with a 1280x720 window stays a person: the size counts only from a datacenter IP. A site whose own events also mean a person was there passes them on:
 
 ```python
 beacons = flag_bots(..., interaction_events=("filter", "day"))
@@ -303,7 +311,7 @@ beacons = flag_bots(..., interaction_events=("filter", "day"))
 
 Pass only events that need a person's input: a click, a key, a tap. An event that fires on load or on a timer with no input (a "the page was seen" event, a link check that runs by itself) is sent by a scanner too, so it lets the scanner through as a person.
 
-The verdict is per session. When one hit of a session has a bot user agent (a headless browser, for example), every hit of that session is that bot, so a session is never counted both as a bot and as a person. A row with no session (a page request, not a beacon) has no second signal, so a datacenter IP alone makes it a bot.
+The verdict is per session. When one hit of a session is a headless browser, every hit of that session is a headless browser, so a session is never counted both as a bot and as a person. Other user-agent verdicts (no user agent, an old Chrome from a datacenter IP) stay on their own hit. A row with no session (a page request, not a beacon) has no second signal, so a datacenter IP alone makes it a bot.
 
 The IP ranges are a datacenter list (X4BNet, without Apple's iCloud Private Relay egress) refreshed with `make datacenter-ranges` in the clavesa repo and shipped in each release.
 

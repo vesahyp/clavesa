@@ -259,7 +259,11 @@
       track("session_start", {
         ref: trunc(document.referrer, 100),
         vw: window.innerWidth,
-        vh: window.innerHeight
+        vh: window.innerHeight,
+        // wd=1 when the browser says it is driven by automation (WebDriver,
+        // Playwright, Puppeteer set navigator.webdriver). clavesa_bots marks
+        // the session a headless browser. Absent for everyone else.
+        wd: navigator.webdriver === true ? 1 : null
       });
     }
 
@@ -318,6 +322,9 @@
     // via data-track are tracked; everything else is a silent no-op.
     document.addEventListener("click", function (e) {
       try {
+        // A script's el.click() or dispatchEvent is not a person, and the
+        // bot rules count a click as a person's input.
+        if (e.isTrusted === false) return;
         var el = e.target;
         var tracked = el && el.closest && el.closest("[data-track]");
         if (!tracked && config.clicks !== "all") return;
@@ -423,10 +430,31 @@
       var scrollable = doc.scrollHeight - doc.clientHeight;
       return scrollable > 0 ? Math.round((doc.scrollTop / scrollable) * 100) : 100;
     }
+    // A scroll event fires with no person too: the browser jumps to the
+    // #anchor of the URL on load, restores the position on Back or reload,
+    // and a script scrolls. A headless run opened on an anchor then sent a
+    // "scroll", which the bot rules count as a person's input. So a scroll
+    // event is sent only after the page got an input that can scroll it (a
+    // wheel, a touch, a key, a press on the scrollbar). The depth for
+    // session_end still follows every scroll: it says what was on screen.
+    var userInput = false;
+    var inputs = ["wheel", "touchstart", "keydown", "pointerdown", "mousedown"];
+    function onInput(e) {
+      // A script's dispatchEvent is not a person.
+      if (e && e.isTrusted === false) return;
+      userInput = true;
+      for (var j = 0; j < inputs.length; j++) {
+        window.removeEventListener(inputs[j], onInput, true);
+      }
+    }
+    for (var k = 0; k < inputs.length; k++) {
+      window.addEventListener(inputs[k], onInput, { capture: true, passive: true });
+    }
     function onScroll() {
       try {
         var pct = depthNow();
         if (pct > maxDepth) maxDepth = pct;
+        if (!userInput) return;
         for (var i = 0; i < milestones.length; i++) {
           var m = milestones[i];
           if (pct >= m && !hit[m]) { hit[m] = true; track("scroll", { depth: m }); }

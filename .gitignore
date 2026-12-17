@@ -30,6 +30,7 @@ __pycache__/
 .test-green.json
 .verify-readme-green.json
 .verify-cookbook-green.json
+.*-tree-start
 # Per-gate logs from make release-gates
 .gates/
 # make ui-phone-shots output

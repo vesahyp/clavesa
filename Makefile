@@ -1,4 +1,4 @@
-.PHONY: setup dev build build-bin release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check segment-people-check segment-members-check
+.PHONY: setup dev build build-bin release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check
 
 # Where a dev build goes. In clavesa-dev (the tree with site/), bin/clavesa
 # is the released binary that the nightly jobs of clavesa.dev and the other
@@ -94,8 +94,13 @@ release-bin: ## bin/clavesa = the build of the latest "Release vX.Y.Z" commit, i
 # then launches the gates with SKIP_BUILD=1 so three concurrent sub-makes
 # don't race each other rewriting the dev binary. NEVER set it manually — the
 # build dep is what keeps every gate off a stale binary.
-test: test-go test-runner-py test-bots-spark test-cli test-runner ui-new-pipeline-check ui-day-windows-check ui-chart-logic-check ui-time-range-check ## Run all tests (incl. docker-gated runner suite — GH #27)
+test: stamp-begin-test test-go test-runner-py test-bots-spark test-cli test-runner ui-new-pipeline-check ui-day-windows-check ui-chart-logic-check ui-time-range-check tracker-scroll-check ## Run all tests (incl. docker-gated runner suite — GH #27)
 	@./scripts/green-stamp.sh write test
+
+# The first prerequisite of a stamped gate: records the tree it starts on, and
+# green-stamp.sh write refuses the stamp if the tree changed meanwhile.
+stamp-begin-%:
+	@./scripts/green-stamp.sh begin $*
 
 test-go: ## Go unit tests (fast, no binary)
 	go test -v ./...
@@ -265,6 +270,10 @@ ui-segments-shots: $(if $(or $(LIVE),$(BASE_URL)),,build) ## Segments page (ADR-
 	cd ui && npx playwright install chromium
 	node ui/scripts/segments-shots.mjs
 
+tracker-scroll-check: ## web-tracker/tracker.js in real chromium: an anchor jump on load, a script scroll and a dispatched wheel send no "scroll" beacon; a mouse wheel, the End key and a touch swipe send 25/50/75/100; a script click sends no "click"; session_start carries wd=1 only under navigator.webdriver (TRACKER=<file> runs it on another copy)
+	cd ui && npx playwright install chromium
+	node ui/scripts/tracker-scroll-check.mjs
+
 segment-language-check: build ## ADR-040 end to end: real chromium sends beacons from fi-FI, en-US and sv-SE visitors, a temp workspace turns them into fact_events and events_typed, and the Segments page lists Browser languages (3, 2, 1) and filters to fi-FI (3) → .shots/segment-language/ (WAIT_MS, KEEP=1 keeps the workspace)
 	cd ui && npx playwright install chromium
 	node ui/scripts/segment-language-check.mjs
@@ -417,11 +426,11 @@ errors: ## Hosted UI: the last 7 days of client errors from s3://<data bucket>/s
 screenshots-unity-catalog: ## Screenshot + assert the Unity Catalog page and a run's Databricks card (needs a running `clavesa ui` on a connected workspace; UC_RUN=<run id>, see the script)
 	bash scripts/uc-screenshots.sh
 
-verify-readme: $(if $(SKIP_BUILD),,build) ## Walk the README quick-start literally (UI via playwright-cli) and assert the mandatory pages (CLAVESA_VERIFY_ADDR to override the :8080 UI port)
+verify-readme: stamp-begin-verify-readme $(if $(SKIP_BUILD),,build) ## Walk the README quick-start literally (UI via playwright-cli) and assert the mandatory pages (CLAVESA_VERIFY_ADDR to override the :8080 UI port)
 	@./scripts/verify-readme.sh
 	@./scripts/green-stamp.sh write verify-readme
 
-verify-cookbook: $(if $(SKIP_BUILD),,build) .venv-tools ## Walk the cookbook recipes literally against a fresh tempdir workspace (local S3 via moto) and assert outcomes — release-gates / nightly, NOT per-commit (GH #86)
+verify-cookbook: stamp-begin-verify-cookbook $(if $(SKIP_BUILD),,build) .venv-tools ## Walk the cookbook recipes literally against a fresh tempdir workspace (local S3 via moto) and assert outcomes — release-gates / nightly, NOT per-commit (GH #86)
 	@PATH="$(CURDIR)/.venv-tools/bin:$$PATH" ./scripts/verify-cookbook.sh
 	@./scripts/green-stamp.sh write verify-cookbook
 

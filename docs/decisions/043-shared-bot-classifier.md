@@ -92,7 +92,7 @@ is evidence, and it marks a bot only with a second signal:
 1. Chrome older than 100 on the hit. An old Chrome alone is also no longer
    a bot (an old kiosk or a locked-down work machine).
 2. The session saw at most one page view and sent no interaction event
-   (`click`, `scroll`, `inp`, `email_click`, plus the site's own events in
+   (`click`, `scroll`, `inp`, plus the site's own events in
    `interaction_events`). That is the shape of every datacenter session in
    tennis-courts' history: one page each, nothing done on it.
 
@@ -152,3 +152,90 @@ On tennis-courts' logs (2026-11-16 to 2026-12-16, tennis' committed
 (2026-12-16, the Playwright shape above) and none on v2.34.2; 325
 datacenter page fetches are bots again; human sessions 82 on v2.34.1 and
 81 on v2.34.2 (the split session).
+
+## Update (2026-12-16, after v2.34.2): only automation spreads, and scroll needs input
+
+The review of v2.34.2 found three more faults.
+
+1. **Every bot user agent spread to the session.** A missing user agent on
+   one beacon, or an old Chrome on the one hit that came from a datacenter
+   IP, made a person's whole session a bot. Now only a `headless browser`
+   hit (an automation token, a site's `extra_tokens`, a Playwright iPhone
+   descriptor, no engine) spreads: every hit of that session is a
+   `headless browser`, so a session has one `bot_name`. Other verdicts stay
+   on their own hit.
+2. **An empty session id joined unrelated hits.** A site that parses `sid=`
+   with `keep_blank_values` gives `""`. That is no session, as null is, and
+   gets the v2.34.0 rule.
+3. **`scroll` fired with no person.** The browser scrolls by itself when a
+   URL has an anchor (a link to `https://podbay.tienoo.com/#setup`) and when
+   it restores a position on Back or reload. A headless datacenter session
+   opened on an anchor sent `scroll`, an interaction event, and passed the
+   session rule. `tracker.js` now sends `scroll` only after a trusted wheel,
+   touch, key or press. `make tracker-scroll-check` drives the cases in
+   chromium; on the v2.34.2 tracker the anchor jump, a script scroll and a
+   dispatched wheel each send `scroll`.
+
+4. **`email_click` fired with no person.** The tracker sends it at init
+   when the URL has `?em=`, so a scanner that fetches a campaign link sends
+   it. It is no longer in `INTERACTION_EVENTS` (now `click`, `scroll`,
+   `inp`).
+5. **A script's click counted.** `tracker.js` now ignores a click event
+   that is not trusted, as it does for the inputs that open `scroll`.
+
+Logs collected before a site deploys the new tracker still carry such
+`scroll` and `click` events: the tracker fixes apply to new beacons only.
+
+The clavesa.dev site's own pipeline (`site/analytics/clavesa/traffic`) now
+passes `session=` and `event=`, so it gets the second-signal rule too.
+That made 8 datacenter sessions from 2026-09 to 11 people, and a second
+review found all 8 were bots: 4 Puppeteer runs from Google Cloud that
+clicked once in an 800x600 window, three with a forged `Chrome/125 ...
+Edge/12.246` agent (the same IPs also on tennis), and Playwright runs from
+Hetzner and OVH that scrolled in a 1280x720 window. Two more rules:
+
+6. **A forged old Edge is a headless browser, from any IP.** EdgeHTML sent
+   `Edge/<n>` and ended at Chrome/70; Chromium Edge sends `Edg/`. So
+   `Edge/<n>` beside a Chrome newer than 70 is no real browser.
+7. **A headless driver's default window is a second signal.** A new
+   optional `flag_bots` column, `viewport=`, carries the window as
+   `<vw>x<vh>` from `session_start`. A datacenter session whose window is
+   800x600 (Puppeteer) or 1280x720 (Playwright) is a bot, whatever it
+   clicked or scrolled. From a home IP the same window is a person: people
+   have such windows too, so the size is evidence only beside a datacenter
+   IP. A datacenter session with another window and an interaction stays a
+   person (6388d382: Opera from an OVH IPv6, 1366x900, one scroll).
+
+A third review found 3 more sessions among the people that looked automated:
+45705fc9 and bd8149a8 (2026-12-12, Playwright in a 1280x720 window with
+`Chrome/131.0`, from 2a10:a5c0:fd:700::/64, which is in no datacenter
+list) and dfcca439 (2026-12-16, an iPhone Safari 18.3 agent in an 800x600
+window). Two more rules, each a "headless browser" from any IP:
+
+8. **`navigator.webdriver`.** The tracker sends `wd=1` on
+   `session_start` when the browser reports it (WebDriver, Playwright and
+   Puppeteer set it; a person's browser does not). A new optional
+   `flag_bots` column, `webdriver=`, reads it, and the verdict spreads to
+   the session. It catches automation that hides its agent and its IP,
+   from the day a site's tracker sends it; the window rules stay for the
+   logs collected before.
+9. **A two-part Chrome version.** Chrome and every Chromium browser write
+   four parts (`Chrome/131.0.0.0`). In the five log caches (2026-09 to
+   12) `Chrome/<n>.<n>` came only from the two Playwright sessions above
+   and from page requests that sent no beacon.
+
+A third rule, an iPhone agent in a window 0.7 to 1.8 times as wide as it
+is high, was dropped in the fourth review: a 16:9 iPhone held sideways
+with no browser bars (a home-screen web app, a full-screen in-app view)
+measures 667x375 or 736x414, ratio 1.78, and no data showed that every
+iPhone on its side is wider than that. So dfcca439 counts as a person
+again; `webdriver=` catches automation that copies an iPhone agent from
+now on.
+
+The cookbook recipe and clavesa.dev's own pipeline pass `viewport=` and
+`webdriver=`.
+Counts: [shared-rules.md](../reviews/2026-12-16-bot-classifier/shared-rules.md)
+(clavesa.dev 32 to 25 with rules 6 and 7, 25 to 23 with rules 8 and 9; tennis-courts and podbay do not move).
+tennis-courts and podbay can pass them once their runner is v2.34.3 or later.
+The counts before and after, per pipeline, are in
+[docs/reviews/2026-12-16-bot-classifier/after-v2.34.2.md](../reviews/2026-12-16-bot-classifier/after-v2.34.2.md).

@@ -12,6 +12,19 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.3] — 2026-12-17
+
+- **Tracker: `scroll` needs a person's input.** `tracker.js` sends a `scroll` event only after the page got a wheel, touch, key or press (a trusted one, not a script's `dispatchEvent`). The browser's own scroll on load (a link to `https://example.com/#setup` jumps to the anchor) or a restored position sent `scroll` before, and `flag_bots` counts `scroll` as a person, so a headless datacenter session opened on an anchor passed as a visitor. `session_end` still reports the depth that was on screen. Sites pick it up when they deploy the new `tracker.js`.
+- **`flag_bots`: a forged old Edge is a bot.** A user agent with EdgeHTML's `Edge/<n>` token beside Chrome newer than 70 is a `headless browser` from any IP: EdgeHTML ended at Chrome/70, so no real browser sends that pair (Puppeteer on clavesa.dev and tennis-courts did). Chromium Edge (`Edg/`) and Edge on iOS and Android are unchanged.
+- **`flag_bots(..., viewport=)`: a headless driver's window from a datacenter is a bot.** An optional column with the window as `<vw>x<vh>` (the tracker's `vw` and `vh` on `session_start`). With `session=`, a datacenter session whose window is 800x600 (Puppeteer) or 1280x720 (Playwright) is a bot even when it clicks or scrolls. The same window from a home IP stays a person. The cloudfront-web-analytics recipe passes it. Needs `session=` and `event=`.
+- **Tracker: `wd=1` on `session_start` when `navigator.webdriver` is true.** WebDriver, Playwright and Puppeteer set it. `flag_bots(..., webdriver=)` reads the column and makes the whole session a `headless browser`, from any IP. The recipe passes it.
+- **`flag_bots`: a two-part Chrome version is a bot.** `Chrome/131.0` with no third part is a `headless browser` from any IP: Chrome and every Chromium browser write four parts.
+- **Tracker: a script's click is no click.** `tracker.js` ignores a click event that is not trusted (`el.click()` or `dispatchEvent` from a script), as it does for the inputs that open `scroll`.
+- **`email_click` is no longer an interaction event.** The tracker sends it at init when the URL has `?em=`, with no input, so a scanner that fetches a campaign link sends it too. `INTERACTION_EVENTS` is now `click`, `scroll` and `inp`; a datacenter session whose only sign of a person was `email_click` is a bot again.
+- **Cookbook: `sid=` with no value is no session.** The cloudfront-web-analytics recipe reads the session with `nullif(q['sid'], '')`, as it does `aid`.
+- **`flag_bots`: an empty session id is no session.** With `session=`, a row whose session is `""` (tennis parses `sid=` with `keep_blank_values`) gets the v2.34.0 rule, as a null session does. Before, all such rows of every day were one session.
+- **`flag_bots`: only automation spreads to the whole session.** With `session=`, one `headless browser` hit makes every hit of its session a `headless browser`, so each session has one `bot_name`. A missing user agent or an old Chrome from a datacenter IP stays on its own hit and no longer makes a person's session a bot (v2.34.2 spread every bot user agent).
+
 ## [v2.34.2] — 2026-12-16
 
 - **A session is one bot verdict** (ADR-043 update). With `flag_bots(..., session=, event=)`, when one hit of a session has a bot user agent (a Playwright run's unload beacons carry `HeadlessChrome`, for example), every hit of the session is that bot. On v2.34.1 such a session was counted as a bot and as a person.

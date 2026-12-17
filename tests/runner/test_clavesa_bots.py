@@ -83,6 +83,42 @@ class UserAgent(unittest.TestCase):
         ua16 = IPHONE.replace("18_7", "16_6_1").replace("Version/27.0", "Version/16.6")
         self.assertEqual(cb.ua_bot_name(ua16), "")
 
+    def test_forged_old_edge(self):
+        # Puppeteer on clavesa.dev from Google Cloud (2026-10): EdgeHTML's
+        # "Edge/" token beside a Chrome newer than EdgeHTML ever sent.
+        forged = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/125.0.6422.60 Safari/537.36 Edge/12.246")
+        self.assertEqual(cb.ua_bot_name(forged), "headless browser")
+        self.assertEqual(cb.bot_name(forged, TELIA), "headless browser")
+        # The real old Edge (EdgeHTML 18 on Chrome/70), Chromium Edge (Edg/)
+        # and Edge on iOS and Android stay people.
+        for ua in (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/70.0.3538.102 Safari/537.36 Edge/18.18363",
+            CHROME + " Edg/131.0.0.0",
+            IPHONE.replace("Version/", "EdgiOS/131.0 Version/"),
+            ANDROID + " EdgA/131.0.0.0",
+        ):
+            self.assertEqual(cb.ua_bot_name(ua), "", ua)
+
+    def test_two_part_chrome_version(self):
+        # Playwright on clavesa.dev (2026-12-12) sent Chrome/131.0: Chrome
+        # and every Chromium browser write four parts.
+        two = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+        self.assertEqual(cb.ua_bot_name(two), "headless browser")
+        self.assertEqual(cb.bot_name(two, TELIA), "headless browser")
+        for ua in (
+            CHROME,
+            CHROME.replace("Chrome/153.0.0.0", "Chrome/153.0.7012.85"),
+            CHROME + " OPR/115.0.0.0",
+            CHROME + " Edg/131.0.0.0",
+            IPHONE.replace("Version/", "CriOS/131.0.6778.73 Version/"),
+            IPHONE.replace("Version/", "EdgiOS/131.0 Version/"),
+            ANDROID,
+        ):
+            self.assertEqual(cb.ua_bot_name(ua), "", ua)
+
     def test_no_engine(self):
         self.assertEqual(cb.ua_bot_name("Mozilla/5.0 (iPhone)"), "headless browser")
 

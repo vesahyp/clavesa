@@ -43,17 +43,22 @@ language** visitor property, beside device and country, with no code in the
 site or its pipeline (ADR-040).
 
 - `session_start` — first hit of a 30-minute session, with referrer and
-  viewport. Answers "where did the visit begin", and only that.
+  viewport, and `wd=1` when `navigator.webdriver` is true (a browser driven
+  by automation; clavesa_bots counts the session as a bot). Answers "where
+  did the visit begin", and only that.
 - `pageview` — every page load. The path rides on every beacon, so this
   carries no fields of its own. Use it for "which pages were read";
   `session_start` is the landing page and the two are different questions.
 - `view` / `displayed` — a `[data-track]` element entered the viewport
   (`view`) and was seen for ≥3s (`displayed`). Once per session per element.
-- `click` — a click on a `[data-track]` element. A click also back-fills
+- `click` — a click on a `[data-track]` element, by a person: a script's
+  `el.click()` or `dispatchEvent` sends nothing. A click also back-fills
   `view` + `displayed`, so **clicks ⊆ displayed ⊆ view** and click-through rate
   is always ≤ 100%. Set `clicks: "all"` to report every click with where it
   landed: see [Click maps](#click-maps).
-- `scroll` — 25/50/75/100% depth milestones, once each per session.
+- `scroll` — 25/50/75/100% depth milestones, once each per session, and only
+  after a wheel, touch, key or press: the browser's own scroll to a `#anchor`
+  on load or to a restored position is no person.
 - `lcp` / `cls` / `inp` — Largest Contentful Paint, Cumulative Layout Shift,
   and Interaction to Next Paint (the worst interaction of the visit, in ms).
   A visit that never interacted sends no `inp`.
