@@ -26,11 +26,33 @@ func TestCredentialAddListGetDelete(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListCredentials = %#v / %v", list, err)
 	}
-	if err := svc.DeleteCredential("stripe", false); err != nil {
-		t.Fatalf("DeleteCredential: %v", err)
+	if left, err := svc.DeleteCredential("stripe", false); err != nil || left != "" {
+		t.Fatalf("DeleteCredential: %q %v, want no left secret", left, err)
 	}
 	if _, err := svc.GetCredential("stripe"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("GetCredential after delete = %v, want os.ErrNotExist", err)
+	}
+}
+
+// A delete removes the registry entry only: a Secrets Manager secret
+// stays in AWS, of any kind, and DeleteCredential returns its ARN so the
+// CLI and the UI can say so.
+func TestDeleteCredentialReportsLeftAWSSecret(t *testing.T) {
+	t.Parallel()
+	svc := New(t.TempDir())
+	arn := "arn:aws:secretsmanager:eu-north-1:111122223333:secret:clavesa/ws/stripe-AbCdEf"
+	if _, err := svc.AddCredential(CredentialSpec{
+		Name: "stripe", Kind: "header", HeaderName: "Authorization", Secret: arn,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	left, err := svc.DeleteCredential("stripe", false)
+	if err != nil || left != arn {
+		t.Fatalf("DeleteCredential = %q %v, want %q", left, err, arn)
+	}
+	want := "The secret " + arn + " stays in Secrets Manager. Delete it with: aws secretsmanager delete-secret --secret-id " + arn
+	if got := LeftSecretMessage(left); got != want {
+		t.Errorf("LeftSecretMessage = %q, want %q", got, want)
 	}
 }
 
@@ -51,7 +73,7 @@ func TestDeleteCredentialRefusesWhenInUse(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AddSource with credentials ref: %v", err)
 	}
-	err := svc.DeleteCredential("stripe", false)
+	_, err := svc.DeleteCredential("stripe", false)
 	var inUse *ErrCredentialInUse
 	if !errors.As(err, &inUse) {
 		t.Fatalf("DeleteCredential = %v, want *ErrCredentialInUse", err)
@@ -60,7 +82,7 @@ func TestDeleteCredentialRefusesWhenInUse(t *testing.T) {
 		t.Errorf("Usages = %#v", inUse.Usages)
 	}
 	// --force overrides.
-	if err := svc.DeleteCredential("stripe", true); err != nil {
+	if _, err := svc.DeleteCredential("stripe", true); err != nil {
 		t.Errorf("DeleteCredential(force=true) = %v", err)
 	}
 }
@@ -69,7 +91,7 @@ func TestDeleteUnregisteredErrorsAreClean(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
 	svc := New(ws)
-	cErr := svc.DeleteCredential("ghost", false)
+	_, cErr := svc.DeleteCredential("ghost", false)
 	if cErr == nil {
 		t.Fatal("expected error deleting unknown credential")
 	}

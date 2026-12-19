@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -57,6 +59,12 @@ an account.
 the controls that change state. It also refuses the two read POSTs
 (the SQL query editor and dashboard widget queries).
 
+The server listens on 127.0.0.1:8080. CLAVESA_ADDR changes it: ":8765"
+is 127.0.0.1:8765; only an explicit host ("0.0.0.0:8080", a LAN IP)
+listens on another interface. The server answers only to the Host names
+localhost, 127.0.0.1, [::1], the hosts of CLAVESA_UI_ALLOWED_ORIGINS and
+an explicit listen host, and takes changes only from its own page.
+
 CLAVESA_ATHENA_OUTPUT=s3://<bucket>/<prefix>/ sends the results of every
 Athena query the UI runs to that prefix in place of
 s3://<pipeline bucket>/athena-results/. Use it when your role may read
@@ -77,9 +85,9 @@ Examples:
 			if _, err := observability.AthenaOutputLocation(""); err != nil {
 				return err
 			}
-			addr := ":8080"
-			if a := os.Getenv("CLAVESA_ADDR"); a != "" {
-				addr = a
+			addr, err := resolveUIAddr(os.Getenv("CLAVESA_ADDR"))
+			if err != nil {
+				return err
 			}
 			if embeddedUI == nil {
 				return fmt.Errorf("embedded UI not available")
@@ -233,7 +241,7 @@ func runLocalUI(cmd *cobra.Command, addr string, static fs.FS, readOnly, noBrows
 	if readOnly {
 		suffix = ", read-only"
 	}
-	fmt.Printf("clavesa listening on %s (workspace: %s%s)\n", addr, workspace, suffix)
+	fmt.Printf("clavesa listening on %s, open %s (workspace: %s%s)\n", addr, uiURL(addr), workspace, suffix)
 
 	// Graceful shutdown: runCloseables stops what newServiceDeps
 	// registered (warm query workers, transpile sidecar); the shared Derby
@@ -292,7 +300,7 @@ func runMultiUI(cmd *cobra.Command, addr, dir string, static fs.FS, readOnly, no
 	if readOnly {
 		suffix = ", read-only"
 	}
-	fmt.Printf("clavesa listening on %s (%d workspaces under %s%s)\n", addr, len(entries), dir, suffix)
+	fmt.Printf("clavesa listening on %s, open %s (%d workspaces under %s%s)\n", addr, uiURL(addr), len(entries), dir, suffix)
 	for _, e := range entries {
 		fmt.Printf("  /w/%s/  %s (%s)\n", e.Slug, e.Name, e.Kind)
 	}
@@ -307,13 +315,75 @@ func runMultiUI(cmd *cobra.Command, addr, dir string, static fs.FS, readOnly, no
 	})
 }
 
+// defaultUIAddr is where `clavesa ui` listens when CLAVESA_ADDR is unset:
+// the loopback interface only, so no other machine on the network can
+// reach the local UI and its credentials.
+const defaultUIAddr = "127.0.0.1:8080"
+
+// resolveUIAddr turns CLAVESA_ADDR into the address to listen on. Unset
+// is 127.0.0.1:8080. An empty host (":8765", the form the scripts and
+// docs use) is 127.0.0.1 too. Only an explicit host (0.0.0.0:8080, a LAN
+// IP, a name) listens elsewhere.
+func resolveUIAddr(env string) (string, error) {
+	env = strings.TrimSpace(env)
+	if env == "" {
+		return defaultUIAddr, nil
+	}
+	host, port, err := net.SplitHostPort(env)
+	if err != nil {
+		return "", fmt.Errorf("CLAVESA_ADDR %q: want host:port or :port (%v)", env, err)
+	}
+	if port == "" {
+		return "", fmt.Errorf("CLAVESA_ADDR %q: no port", env)
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// uiURL is the URL to open in the browser and to print for addr. An
+// unspecified host (0.0.0.0, ::) is reached at localhost.
+func uiURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr + "/"
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/"
+}
+
+// listenHost is the host of addr when it is not a loopback host: the
+// one extra name the Host check of the guard accepts.
+func listenHost(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "localhost" {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return ""
+	}
+	return host
+}
+
+// localUIHandler is the handler serveUI serves: every route of both
+// modes behind the same-origin guard. It refuses a request whose Host is
+// not a name of this server (DNS rebinding), and a write from a page of
+// another site. CLAVESA_UI_ALLOWED_ORIGINS adds origins (make dev's Vite
+// server); addr adds its host when it is not a loopback host.
+func localUIHandler(handler http.Handler, addr string) http.Handler {
+	return ui.SameOriginGuard(handler, ui.AllowedOriginsFromEnv(), listenHost(addr))
+}
+
 // serveUI runs the HTTP server until it fails or SIGINT/SIGTERM arrives,
 // then calls shutdown.
 func serveUI(addr string, handler http.Handler, noBrowser bool, shutdown func()) error {
 	if !noBrowser {
-		go openBrowser("http://localhost" + addr)
+		go openBrowser(uiURL(addr))
 	}
-	srv := &http.Server{Addr: addr, Handler: handler}
+	srv := &http.Server{Addr: addr, Handler: localUIHandler(handler, addr)}
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	serveErr := make(chan error, 1)

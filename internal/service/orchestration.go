@@ -45,6 +45,20 @@ import (
 // trigger_batch_window) automatically. Pass schedule as a non-empty string
 // to override; pass empty string to read from pipeline vars.
 func (s *Service) SyncOrchestration(dir, schedule string) error {
+	return s.syncOrchestration(dir, schedule, false)
+}
+
+// SyncOrchestrationForDeploy is SyncOrchestration on the way to a cloud
+// deploy: a source credential with a local-only secret backend (env:,
+// file:) is refused whatever the workspace warehouse is, because the
+// deployed Lambda cannot read it. Plain SyncOrchestration refuses it only
+// in a cloud-warehouse workspace, so a local workspace can attach a
+// source whose secret lives on the Mac (the nightly local run reads it).
+func (s *Service) SyncOrchestrationForDeploy(dir string) error {
+	return s.syncOrchestration(dir, "", true)
+}
+
+func (s *Service) syncOrchestration(dir, schedule string, forDeploy bool) error {
 	abs := s.resolveDir(dir)
 	g, err := hclparser.Parse(abs)
 	if err != nil {
@@ -248,7 +262,7 @@ func (s *Service) SyncOrchestration(dir, schedule string) error {
 			bucketExpr, id, ext,
 		)
 
-		inputsExpr, err := s.buildNodeInputsExpr(id, catalog, nodeByID, edgesByToNode, producerMergeKeys)
+		inputsExpr, err := s.buildNodeInputsExpr(id, catalog, nodeByID, edgesByToNode, producerMergeKeys, forDeploy)
 		if err != nil {
 			return err
 		}
@@ -320,6 +334,7 @@ func (s *Service) SyncOrchestration(dir, schedule string) error {
 		Transforms:        transforms,
 		ExternalBuckets:   externalBuckets,
 		KinesisStreams:    s.kinesisStreamsOf(&g),
+		SourceSecretARNs:  s.searchConsoleSecretARNs(&g),
 		UpstreamSchemas:   upstreamSchemas,
 		UnityCatalog:      ucConfig,
 		Bundle:            bundleCfg,
@@ -374,7 +389,7 @@ func (s *Service) SyncOrchestration(dir, schedule string) error {
 // is unchanged because the runner reads the same shapes; only the
 // surrounding container moved from `nodes = { id = { inputs = … } }` to
 // `Payload = { inputs = … }`.
-func (s *Service) buildNodeInputsExpr(id, catalog string, nodeByID map[string]graph.Node, edgesByToNode map[string][]graph.Edge, producerMergeKeys map[string]map[string][]string) (string, error) {
+func (s *Service) buildNodeInputsExpr(id, catalog string, nodeByID map[string]graph.Node, edgesByToNode map[string][]graph.Edge, producerMergeKeys map[string]map[string][]string, forDeploy bool) (string, error) {
 	entries := make([]string, 0)
 	incrementalAliases := incrementalInputAliases(nodeByID[id])
 
@@ -420,7 +435,12 @@ func (s *Service) buildNodeInputsExpr(id, catalog string, nodeByID map[string]gr
 		aliases := sortedKeys(srcInputs)
 		store := sources.New(s.workspace)
 		credStore := credentials.New(s.workspace)
-		isCloud := isCloudCompute(nodeByID[id])
+		// Local-only secrets are refused where the emitted orchestration
+		// will run in the cloud: on a deploy, or whenever the workspace
+		// warehouse is cloud. A local-warehouse workspace runs on the Mac,
+		// where env: and file: secrets resolve.
+		isCloud := isCloudCompute(nodeByID[id]) &&
+			(forDeploy || workspace.LoadWarehouse(s.workspace) == workspace.WarehouseCloud)
 		for _, alias := range aliases {
 			name := ""
 			switch v := srcInputs[alias].(type) {
@@ -454,6 +474,15 @@ func (s *Service) buildNodeInputsExpr(id, catalog string, nodeByID map[string]gr
 				credBlock = formatCredentialHCL(cred)
 			}
 			switch spec.Kind {
+			case sources.KindSearchConsole:
+				d := sources.SearchConsoleDescriptor(spec, nil)
+				credHCL := ""
+				if spec.Credentials != "" {
+					cred, _ := credStore.Get(spec.Credentials)
+					credHCL = fmt.Sprintf(`, credentials = { kind = %q, secret = %q }`, cred.Kind, cred.Secret)
+				}
+				entries = append(entries, fmt.Sprintf(`%s = { kind = "search_console", site_url = %q, search_type = %q, start_from = %q%s }`,
+					alias, d["site_url"], d["search_type"], d["start_from"], credHCL))
 			case "http":
 				entries = append(entries, fmt.Sprintf(`%s = { kind = "http", url = %q, format = %q%s }`,
 					alias, spec.URL, spec.Format, credBlock))

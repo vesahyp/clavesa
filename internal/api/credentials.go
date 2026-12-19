@@ -16,8 +16,44 @@ type CredentialRegistry interface {
 	AddCredential(spec CredentialSpec) (CredentialSpec, error)
 	ListCredentials() ([]CredentialSpec, error)
 	GetCredential(name string) (CredentialSpec, error)
-	DeleteCredential(name string, force bool) error
+	// DeleteCredential returns the ARN of an arn:aws:secretsmanager:
+	// secret the delete leaves in AWS, or "".
+	DeleteCredential(name string, force bool) (leftSecretARN string, err error)
+	// StartGoogleConnect starts a Google connect: it binds the loopback
+	// callback http://127.0.0.1:53682/callback, which finishes the connect
+	// in the background, and returns the consent URL.
+	StartGoogleConnect(req GoogleConnectRequest) (GoogleConnectStart, error)
+	// GoogleConnectStatus reports a connect StartGoogleConnect began.
+	GoogleConnectStatus(state string) (GoogleConnectStatus, bool)
 }
+
+// GoogleConnectRequest is the body of POST /credentials/google/start. The
+// client fields are optional: the server falls back to its env
+// (CLAVESA_GOOGLE_CLIENT_ID / CLAVESA_GOOGLE_CLIENT_SECRET).
+type GoogleConnectRequest struct {
+	Name            string `json:"name"`
+	Store           string `json:"store,omitempty"`
+	ClientID        string `json:"client_id,omitempty"`
+	ClientSecretEnv string `json:"client_secret_env,omitempty"`
+	ClientFile      string `json:"client_file,omitempty"`
+}
+
+// GoogleConnectStart is the answer of POST /credentials/google/start.
+type GoogleConnectStart struct {
+	AuthURL string `json:"auth_url"`
+	State   string `json:"state"`
+}
+
+// GoogleConnectStatus is the answer of GET /credentials/google/status.
+type GoogleConnectStatus struct {
+	Status     string `json:"status"` // pending | done | error
+	Credential string `json:"credential,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// ErrGooglePortBusy is what the bridge wraps a busy callback port in, so
+// the handler answers 409 (a connect is already running).
+var ErrGooglePortBusy = errors.New("google connect port busy")
 
 // CredentialSpec mirrors credentials.Spec at the api boundary. The
 // `secret` field carries only the *reference* (arn:/env:/file: prefix);
@@ -65,6 +101,40 @@ func (h *CredentialsHandler) RegisterRoutes(mux httputil.Router) {
 	mux.HandleFunc("POST /credentials", h.register)
 	mux.HandleFunc("GET /credentials/{name}", h.get)
 	mux.HandleFunc("DELETE /credentials/{name}", h.delete)
+	// Writes a credential: the read-only guard refuses it (ADR-032).
+	mux.HandleFunc("POST /credentials/google/start", h.googleStart)
+	mux.HandleFunc("GET /credentials/google/status", h.googleStatus)
+}
+
+func (h *CredentialsHandler) googleStart(w http.ResponseWriter, r *http.Request) {
+	req, ok := httputil.DecodeJSON[GoogleConnectRequest](w, r)
+	if !ok {
+		return
+	}
+	if req.Name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	start, err := h.svc.StartGoogleConnect(req)
+	if err != nil {
+		if errors.Is(err, ErrGooglePortBusy) {
+			httputil.WriteError(w, http.StatusConflict, err.Error())
+			return
+		}
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, start)
+}
+
+func (h *CredentialsHandler) googleStatus(w http.ResponseWriter, r *http.Request) {
+	state := r.URL.Query().Get("state")
+	st, ok := h.svc.GoogleConnectStatus(state)
+	if !ok {
+		httputil.WriteError(w, http.StatusNotFound, "no Google connect with this state")
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, st)
 }
 
 type credentialsListResponse struct {
@@ -112,13 +182,20 @@ func (h *CredentialsHandler) register(w http.ResponseWriter, r *http.Request) {
 
 type deleteCredentialResponse struct {
 	Usages []CredentialUsage `json:"usages,omitempty"`
+	// LeftSecretARN is the Secrets Manager secret the delete left in
+	// AWS; the UI's toast names it and the command that deletes it.
+	LeftSecretARN string `json:"left_secret_arn,omitempty"`
 }
 
 func (h *CredentialsHandler) delete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	force := r.URL.Query().Get("force") == "1"
-	err := h.svc.DeleteCredential(name, force)
+	left, err := h.svc.DeleteCredential(name, force)
 	if err == nil {
+		if left != "" {
+			httputil.WriteJSON(w, http.StatusOK, deleteCredentialResponse{LeftSecretARN: left})
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

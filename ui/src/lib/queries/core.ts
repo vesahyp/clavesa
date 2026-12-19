@@ -99,7 +99,8 @@ export async function requestVoid(
 /**
  * requestDelete — DELETE with the registry deletion-guard contract:
  * 204 → null (deleted), 409 → parsed conflict body (the usage list the
- * caller surfaces in its confirm dialog).
+ * caller surfaces in its confirm dialog), 200 → parsed body of a delete
+ * that has something to say (a credential's left_secret_arn).
  */
 export async function requestDelete<T>(
   path: string,
@@ -107,7 +108,7 @@ export async function requestDelete<T>(
 ): Promise<T | null> {
   const res = await apiFetch(`${path}`, { method: "DELETE" });
   if (res.status === 204) return null;
-  if (res.status === 409) return (await res.json()) as T;
+  if (res.status === 200 || res.status === 409) return (await res.json()) as T;
   const text = await res.text().catch(() => res.statusText);
   throw new Error(`${errorLabel} → ${res.status}: ${text}`);
 }

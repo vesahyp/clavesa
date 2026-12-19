@@ -955,6 +955,17 @@ function FieldMapping({
             onChange={(v) => onChange({ ...widget, y_field: v })}
             expect="numeric"
           />
+          {t === "bar" && (
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                data-testid="widget-horizontal"
+                checked={widget.horizontal}
+                onChange={(e) => onChange({ ...widget, horizontal: e.target.checked })}
+              />
+              Horizontal bars
+            </label>
+          )}
         </>
       )}
       {t === "stacked_bar" && (
@@ -1132,6 +1143,7 @@ export function makeWidget(
     y_field: "",
     series_fields: [],
     line_field: "",
+    horizontal: false,
     region_field: "",
     tooltip_field: "",
     layout: { x: 0, y, w: size.w, h: size.h },

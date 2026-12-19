@@ -2,7 +2,9 @@ package hosted
 
 import (
 	"context"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // A Viewer is the signed-in user's groups (ADR-035): "all" sees every
@@ -13,6 +15,13 @@ type Viewer struct {
 	// Who names the user in an audit line: the email, else the Cognito
 	// user name, else the subject. Never used to decide access.
 	Who string
+	// Sub is the token's subject: the one id of the person, which the
+	// Google connect (ADR-044) compares between its start and callback.
+	Sub string
+	// AuthTime is the id token's auth_time: when the person signed in.
+	// Cognito keeps it through a token refresh, so it is the sign-in and
+	// not the last refresh. Zero when the claim is missing.
+	AuthTime time.Time
 }
 
 // GroupAll is the group that sees every workspace.
@@ -42,6 +51,8 @@ func viewerFromClaims(claims map[string]string) *Viewer {
 			break
 		}
 	}
+	v.Sub = strings.TrimSpace(claims["sub"])
+	v.AuthTime = unixClaim(claims["auth_time"])
 	raw := strings.Trim(strings.TrimSpace(claims["cognito:groups"]), "[]")
 	for _, g := range strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' || r == ',' }) {
 		if g = strings.Trim(g, `"`); g != "" {
@@ -49,6 +60,23 @@ func viewerFromClaims(claims map[string]string) *Viewer {
 		}
 	}
 	return v
+}
+
+// unixClaim reads a NumericDate claim as the HTTP API passes it: a
+// decimal string ("1765876543"), possibly in float form. Zero when it is
+// missing or not a number.
+func unixClaim(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+		return time.Unix(n, 0)
+	}
+	if f, err := strconv.ParseFloat(raw, 64); err == nil && f > 0 {
+		return time.Unix(int64(f), 0)
+	}
+	return time.Time{}
 }
 
 type viewerKey struct{}

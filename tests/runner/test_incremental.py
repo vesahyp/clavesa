@@ -397,6 +397,78 @@ def test_resolve_input_partitioned_skip_bypassed_when_forced():
     assert len(paths) == 2  # both partitions re-read
 
 
+def test_resolve_input_search_console_forced_ignores_cursor():
+    """`--force` on a Search Console input starts from start_from again,
+    not from the stored watermark, so a forced run after a table reset
+    imports the full range."""
+    runner = _load_runner()
+    pyspark_types = types.ModuleType("pyspark.sql.types")
+    for name in ("StructType", "StructField", "DateType", "StringType", "LongType", "DoubleType"):
+        setattr(pyspark_types, name, MagicMock())
+    sys.modules["pyspark.sql.types"] = pyspark_types
+    sys.modules["pyspark.sql"].types = pyspark_types
+    os.environ["CLAVESA_WATERMARKS"] = "s3://wm/pipe/_watermarks/"
+    runner._write_watermark("s3://wm/pipe/_watermarks/gsc.json", ("2026-12-17",))
+
+    seen = []
+
+    def _fetch(src, cursor, today, **_k):
+        seen.append(cursor)
+        return [], cursor
+
+    runner._gsc.fetch = _fetch
+    src = {"kind": "search_console", "site_url": "sc-domain:example.com", "credentials": "gsc"}
+    runner._resolve_input(MagicMock(), "gsc", dict(src))
+    runner._resolve_input(MagicMock(), "gsc", dict(src), forced=True)
+    assert seen == ["2026-12-17", None], seen
+
+
+def test_search_console_input_returns_replace_window():
+    """A Search Console input hands the days it read to the append write,
+    which replaces them (Delta replaceWhere) instead of adding rows."""
+    runner = _load_runner()
+    pyspark_types = types.ModuleType("pyspark.sql.types")
+    for name in ("StructType", "StructField", "DateType", "StringType", "LongType", "DoubleType"):
+        setattr(pyspark_types, name, MagicMock())
+    sys.modules["pyspark.sql.types"] = pyspark_types
+    sys.modules["pyspark.sql"].types = pyspark_types
+    os.environ["CLAVESA_WATERMARKS"] = "s3://wm/pipe/_watermarks/"
+
+    def _row(d):
+        return {"date": d, "grain": "site", "query": None, "page": None, "country": None, "device": None,
+                "clicks": 1, "impressions": 2, "ctr": 0.5, "position": 1.0, "search_type": "web"}
+
+    runner._gsc.fetch = lambda src, cursor, today, **_k: ([_row("2026-12-15"), _row("2026-12-13")], "2026-12-15")
+    src = {"kind": "search_console", "site_url": "sc-domain:example.com", "credentials": "gsc"}
+    _, adv = runner._resolve_input(MagicMock(), "gsc", dict(src), forced=True)
+    assert adv["replace_window"] == {"column": "date", "start": "2026-12-13", "end": "2026-12-15"}, adv
+    assert adv["new_cursor"] == ("2026-12-15",)
+
+    # No rows: nothing to replace.
+    runner._gsc.fetch = lambda src, cursor, today, **_k: ([], cursor)
+    _, adv = runner._resolve_input(MagicMock(), "gsc", dict(src))
+    assert adv is None or "replace_window" not in adv, adv
+
+
+def test_replace_window_predicate():
+    runner = _load_runner()
+    df = MagicMock()
+    df.schema.fieldNames.return_value = ["date", "grain", "clicks"]
+    w = [{"column": "date", "start": "2026-12-13", "end": "2026-12-15"},
+         {"column": "date", "start": "2026-08-19", "end": "2026-12-14"}]
+    assert runner._replace_window_predicate(w, df) == "`date` >= DATE '2026-08-19' AND `date` <= DATE '2026-12-15'"
+    assert runner._replace_window_predicate([], df) is None
+    df.schema.fieldNames.return_value = ["day", "clicks"]
+    assert runner._replace_window_predicate(w, df) is None  # output dropped the column: plain append
+    df.schema.fieldNames.return_value = ["date"]
+    try:
+        runner._replace_window_predicate([{"column": "date", "start": "2026-12-13' OR 1=1 --", "end": "2026-12-15"}], df)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a bad day must be refused")
+
+
 def test_resolve_input_partitioned_reads_only_new():
     """Watermark mid-range: read only partitions strictly above it."""
     runner = _load_runner()

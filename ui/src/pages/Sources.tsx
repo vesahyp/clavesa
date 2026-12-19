@@ -45,7 +45,7 @@ export function Sources() {
   const filtered = useMemo(() => {
     if (!q) return allSources;
     return allSources.filter((s) =>
-      [s.name, s.kind, s.format, s.url, s.bucket, s.prefix, s.table].some((f) =>
+      [s.name, s.kind, s.format, s.url, s.bucket, s.prefix, s.table, s.site_url].some((f) =>
         f.toLowerCase().includes(q),
       ),
     );
@@ -212,9 +212,51 @@ function SourceForm({
   );
   const [busy, setBusy] = useState(false);
   const credList = useCredentials();
+  // "url" covers every kind the URL field infers (http, s3, uc, kinesis);
+  // Search Console has no URL and gets its own fields.
+  const [formKind, setFormKind] = useState<"url" | "search-console">(
+    editing?.kind === "search-console" ? "search-console" : "url",
+  );
+  const isGSC = formKind === "search-console";
+  const [siteURL, setSiteURL] = useState(editing?.site_url ?? "");
+  const [searchType, setSearchType] = useState(editing?.search_type || "web");
+  const [gscStartFrom, setGscStartFrom] = useState(
+    editing?.kind === "search-console" ? editing.start_from : "",
+  );
+  const googleCreds = (credList.data?.credentials ?? []).filter(
+    (c) => c.kind === "google-oauth",
+  );
+  const canSubmit = isGSC ? !!(name && siteURL && credentials) : !!(name && url);
+
+  async function submitSearchConsole() {
+    setBusy(true);
+    try {
+      const payload = {
+        name,
+        kind: "search-console",
+        site_url: siteURL.trim(),
+        search_type: searchType || undefined,
+        start_from: gscStartFrom.trim() || undefined,
+        credentials,
+      };
+      const stored = isEdit
+        ? await updateSource(name, payload)
+        : await registerSource(payload);
+      toast.success(`${isEdit ? "Updated" : "Registered"} ${stored.name} (${stored.kind})`);
+      onDone();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit() {
-    if (!name || !url) return;
+    if (!canSubmit) return;
+    if (isGSC) {
+      await submitSearchConsole();
+      return;
+    }
     setBusy(true);
     try {
       const parts = partitions
@@ -267,6 +309,19 @@ function SourceForm({
   return (
     <Card className="mb-6">
       <CardContent className="space-y-3 p-6">
+        <div className="flex items-center gap-3">
+          <label className="text-xs text-muted-foreground">Source:</label>
+          <NativeSelect
+            value={formKind}
+            onChange={(e) => setFormKind(e.target.value as "url" | "search-console")}
+            disabled={busy || isEdit}
+            className="h-auto w-auto px-2 shadow-none"
+            data-testid="source-kind-select"
+          >
+            <option value="url">URL (http, s3, uc, kinesis)</option>
+            <option value="search-console">Google Search Console</option>
+          </NativeSelect>
+        </div>
         <div className="grid gap-3 sm:grid-cols-[180px_1fr_auto]">
           <Input
             placeholder="name (e.g. trips)"
@@ -275,17 +330,28 @@ function SourceForm({
             disabled={busy || isEdit}
             data-testid="source-name-input"
           />
-          <Input
-            placeholder="https://example.com/data.parquet  or  s3://bucket/prefix/  or  kinesis://stream"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            disabled={busy}
-            data-testid="source-url-input"
-          />
+          {isGSC ? (
+            <Input
+              placeholder="sc-domain:example.com  or  https://www.example.com/"
+              value={siteURL}
+              onChange={(e) => setSiteURL(e.target.value)}
+              disabled={busy}
+              className="font-mono"
+              data-testid="source-site-url-input"
+            />
+          ) : (
+            <Input
+              placeholder="https://example.com/data.parquet  or  s3://bucket/prefix/  or  kinesis://stream"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              disabled={busy}
+              data-testid="source-url-input"
+            />
+          )}
           <div className="flex gap-2">
             <Button
               onClick={submit}
-              disabled={busy || !name || !url}
+              disabled={busy || !canSubmit}
               data-testid="register-source-submit"
             >
               {isEdit ? "Save changes" : "Register"}
@@ -304,8 +370,67 @@ function SourceForm({
             attached to it; re-attach to propagate.
           </p>
         )}
+        {isGSC && (
+          <div className="grid gap-3 sm:grid-cols-2" data-testid="search-console-fields">
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">Search type</label>
+              <NativeSelect
+                value={searchType}
+                onChange={(e) => setSearchType(e.target.value)}
+                disabled={busy}
+                className="h-auto px-2 shadow-none"
+                data-testid="source-search-type-select"
+              >
+                {["web", "image", "video", "news", "discover"].map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">
+                Start from (first run)
+              </label>
+              <Input
+                placeholder='"all" (16 months, default) or 2026-01-01'
+                value={gscStartFrom}
+                onChange={(e) => setGscStartFrom(e.target.value)}
+                disabled={busy}
+                className="font-mono text-xs"
+                data-testid="source-start-from-input"
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-xs text-muted-foreground">
+                Google credential
+              </label>
+              <NativeSelect
+                value={credentials}
+                onChange={(e) => setCredentials(e.target.value)}
+                disabled={busy}
+                className="h-auto px-2 shadow-none"
+                data-testid="source-gsc-credential-select"
+              >
+                <option value="">(pick a google-oauth credential)</option>
+                {googleCreds.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name} ({c.backend})
+                  </option>
+                ))}
+              </NativeSelect>
+              {googleCreds.length === 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  No Google credential yet: use Connect Google on the
+                  Credentials page, or{" "}
+                  <code>clavesa credential connect-google &lt;name&gt;</code>.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
         {(() => {
-          const inf = inferFromURL(url);
+          const inf = isGSC ? null : inferFromURL(url);
           if (!inf) return null;
           const effectiveFormat = format || inf.format;
           return (
@@ -343,7 +468,7 @@ function SourceForm({
             </p>
           );
         })()}
-        {inferFromURL(url)?.kind === "kinesis" && (
+        {!isGSC && inferFromURL(url)?.kind === "kinesis" && (
           <div className="grid gap-3 sm:grid-cols-2" data-testid="kinesis-fields">
             <Input
               placeholder="region (default: the deploy region)"
@@ -365,6 +490,8 @@ function SourceForm({
             </select>
           </div>
         )}
+        {!isGSC && (
+        <>
         <div className="flex items-center gap-3">
           <label className="text-xs text-muted-foreground">
             Credentials (optional):
@@ -490,6 +617,15 @@ function SourceForm({
           table (needs a Databricks connection). Format is inferred from the trailing filename;
           for directory URLs (no filename), pick the format under Advanced.
         </p>
+        </>
+        )}
+        {isGSC && (
+          <p className="text-xs text-muted-foreground">
+            Clicks, impressions, CTR and position per day, by query, page,
+            country and device. The first run imports the 16 months the API
+            keeps; later runs import only the new final days.
+          </p>
+        )}
       </CardContent>
     </Card>
   );
@@ -610,7 +746,9 @@ function SourceRow({
                       ? `uc://${spec.table}`
                       : spec.kind === "kinesis"
                         ? `kinesis://${spec.stream}`
-                        : spec.url
+                        : spec.kind === "search-console"
+                          ? `${spec.site_url} (${spec.search_type || "web"}, from ${spec.start_from || "all"})`
+                          : spec.url
                 }
                 query={query}
               />

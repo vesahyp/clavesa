@@ -53,7 +53,9 @@ when the request's pipeline dir and SQL are exactly a dataset of a
 dashboard spec in the tree copy, else 403. The SQL runs from its
 Athena translation, which the deploy made on the Mac and shipped in the
 tree copy (`.clavesa/cache/transpile/`): the Lambda has no translator. `POST /data/query` (ad-hoc
-SQL) is refused.
+SQL) is refused. The one write is `POST /w/<name>/api/connect/google/start`
+(ADR-044), which starts the Google connect; only the connect's callback
+then writes, and only a Secrets Manager secret under `clavesa/connect/`.
 
 | Path | What |
 |------|------|
@@ -62,6 +64,9 @@ SQL) is refused.
 | `GET /api/workspaces` | The registry, each entry with its stored summary (`summary`, null until one is stored). Reads only the data bucket: no Athena. A local workspace's entry also has `summary_stale` (true when its summary is older than its expected interval plus a quarter of it) and `summary_interval_seconds`. |
 | `GET /w/<name>/api/workspace/summary` | The stored summary. `?live=1` computes it live through the reader role (Athena, some seconds); so does a cloud workspace with no stored summary yet. A local workspace has only the stored one. |
 | `GET /w/<name>/api/...` | The same routes as `clavesa ui` (`ui.BuildWorkspaceMux`). A cloud workspace is read live through its reader role; a local workspace is served from its stored summary (see "Adding a local workspace"). |
+| `GET /api/connect/google` | `{"configured": bool}`: whether the Google connect is set up (see "Google connect" under "Hand steps"). |
+| `POST /w/<name>/api/connect/google/start` | The one write (ADR-044). See "Google connect" under "Hand steps". |
+| `GET /api/connect/google/callback` | The connect's second half. See "Google connect" under "Hand steps". |
 
 Anything else is a JSON 404. A `dir` or `path` query parameter that
 leaves the workspace (an absolute path outside it, `..`, or a symlink
@@ -301,6 +306,56 @@ Google redirect URI.
   The IdP and the "Continue with Google" button turn on together. The
   first Google sign-in of an address that already has an account links
   the two and asks you to sign in again; the second goes straight in.
+- **Google connect (optional, ADR-044).** For the `search-console`
+  source kind: a viewer connects a Google account from a workspace's
+  Credentials page, and the refresh token goes into Secrets Manager as
+  `clavesa/connect/<workspace>/<credential>`. **Off by default and not
+  deployed:** ADR-044 is Proposed, and the connect stays off until
+  someone without the Mac needs it. Until then use
+  `clavesa credential connect-google` on the Mac. The stack turns it on
+  only with `-var google_connect_enabled=true`; the SSM parameter alone
+  does nothing. To turn it on, once per deploy:
+
+  1. In Google Cloud Console, enable the Search Console API and add
+     `https://<ui_domain>/connect/google/callback` to the authorized
+     redirect URIs of a "Web application" OAuth client. It may be the
+     sign-in client above.
+  2. Put that client in SSM:
+
+     ```
+     aws ssm put-parameter --type SecureString --name /clavesa-ui/google-connect \
+       --value '{"client_id":"...apps.googleusercontent.com","client_secret":"..."}'
+     ```
+
+  3. `make hosted-plan HOSTED_TF_VARS="-var google_connect_enabled=true"`,
+     `make hosted-apply`, `make hosted-deploy-spa`.
+     With the variable true, the plan finds the parameter, grants the
+     Lambda its write
+     (`aws_iam_role_policy.api_google_connect`) and sets
+     `GOOGLE_CONNECT_PARAMETER`; without the variable or the parameter
+     the routes answer 404 and the button is hidden. The Lambda reads the value at each
+     request, so a new client secret needs no deploy.
+
+  How it works. "Connect Google" posts to
+  `/w/<name>/api/connect/google/start`, which needs access to the
+  workspace (ADR-035), a sign-in from the last 5 minutes (the id
+  token's `auth_time`; else the page offers to sign in again) and
+  `Origin: https://<ui_domain>`. It keeps the PKCE verifier, the
+  workspace and the person in `connect/pending/<state>.json` in the data
+  bucket for 10 minutes. Google redirects the browser to
+  `/connect/google/callback`, an SPA page; the page sends `state` and
+  `code` to `GET /api/connect/google/callback` with the same id token as
+  every other call, so the callback checks the same person without a
+  cookie. The callback deletes the pending record, exchanges the code,
+  creates the secret, appends a line (who, when, workspace, credential,
+  ARN; never the token) to `connect/audit/<YYYY-MM-DD>.jsonl`, and the
+  page shows the ARN and the two lines to run on the Mac
+  (`clavesa credential register <name> --kind google-oauth --secret <arn>`
+  and `clavesa source add ...`). The Lambda role can create
+  `clavesa/connect/*` secrets, cannot write over one (no
+  `PutSecretValue`) and cannot read them. A connect whose secret name
+  exists answers 409 and writes nothing: choose another credential name,
+  or delete the secret on the Mac.
 - **The first code mail.** Sign in once on the phone with your own
   address, and check that the mail comes from `no-reply@<your domain>`
   and passes DKIM.

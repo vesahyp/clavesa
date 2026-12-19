@@ -219,10 +219,15 @@ func ResolveInputData(ctx context.Context, s3c dataquery.S3Client, g *graph.Pipe
 				if err != nil {
 					return nil, fmt.Errorf("preview input %q references source %q which is not registered: %w", alias, name, err)
 				}
-				if spec.Credentials != "" {
+				if spec.Credentials != "" && spec.Kind != sources.KindSearchConsole {
 					return nil, fmt.Errorf("preview input %q: source %q uses credentials; preview does not yet resolve them (works in `pipeline run`)", alias, name)
 				}
-				rows, err := fetchRegistrySourceRows(ctx, s3c, spec, previewMaxLimit)
+				var rows []map[string]interface{}
+				if spec.Kind == sources.KindSearchConsole {
+					rows, err = FetchSearchConsoleRows(ctx, filepath.Dir(dir), spec, previewMaxLimit)
+				} else {
+					rows, err = fetchRegistrySourceRows(ctx, s3c, spec, previewMaxLimit)
+				}
 				if err != nil {
 					return nil, fmt.Errorf("preview input %q (source %q): %w", alias, name, err)
 				}
@@ -320,6 +325,8 @@ func fetchRegistrySourceRows(ctx context.Context, s3c dataquery.S3Client, spec s
 		return Convert(qr).Items, nil
 	case "unity-catalog":
 		return nil, fmt.Errorf("source %q is a Unity Catalog table (%s): previewing it needs a deployed pipeline and the Databricks connection, so run the pipeline in the cloud instead", spec.Name, spec.Table)
+	case sources.KindSearchConsole:
+		return nil, fmt.Errorf("source %q is Search Console: preview it with FetchSearchConsoleRows (it needs the workspace)", spec.Name)
 	default:
 		return nil, fmt.Errorf("source kind %q not supported in preview", spec.Kind)
 	}

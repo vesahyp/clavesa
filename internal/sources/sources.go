@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vesahyp/clavesa/internal/registry"
 )
@@ -117,6 +118,60 @@ type Spec struct {
 	// Endpoint overrides the Kinesis endpoint URL for kind="kinesis"
 	// (LocalStack). Empty means the regional AWS endpoint.
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// SiteURL is the Search Console property for kind="search-console":
+	// "sc-domain:<domain>" for a domain property, or the URL-prefix
+	// property's "https://…/" form.
+	SiteURL string `json:"site_url,omitempty"`
+
+	// SearchType is the Search Console search type for
+	// kind="search-console": web (default), image, video, news, discover.
+	SearchType string `json:"search_type,omitempty"`
+}
+
+// KindSearchConsole is the source kind for Google Search Console
+// search analytics (docs/ideas/search-console.md).
+const KindSearchConsole = "search-console"
+
+// SearchTypes are the Search Console search types the source accepts.
+var SearchTypes = []string{"web", "image", "video", "news", "discover"}
+
+// SearchConsoleDescriptor is the runner input of a kind=search-console
+// source, shared by local runs and preview. start_from defaults to "all"
+// (the first run imports the 16 months the API keeps), search_type to web.
+// cred is the credential object; nil leaves it out.
+func SearchConsoleDescriptor(spec Spec, cred map[string]any) map[string]any {
+	startFrom := spec.StartFrom
+	if startFrom == "" {
+		startFrom = "all"
+	}
+	searchType := spec.SearchType
+	if searchType == "" {
+		searchType = "web"
+	}
+	d := map[string]any{
+		"kind":        "search_console",
+		"site_url":    spec.SiteURL,
+		"search_type": searchType,
+		"start_from":  startFrom,
+	}
+	if cred != nil {
+		d["credentials"] = cred
+	}
+	return d
+}
+
+// ValidSiteURL checks a Search Console property name: a domain property
+// (sc-domain:example.com) or a URL-prefix property (http(s)://…).
+func ValidSiteURL(siteURL string) error {
+	switch {
+	case strings.HasPrefix(siteURL, "sc-domain:") && len(siteURL) > len("sc-domain:"):
+		return nil
+	case strings.HasPrefix(siteURL, "https://") && len(siteURL) > len("https://"),
+		strings.HasPrefix(siteURL, "http://") && len(siteURL) > len("http://"):
+		return nil
+	}
+	return fmt.Errorf("site_url %q must be a Search Console property: sc-domain:<domain> or an http(s):// URL prefix", siteURL)
 }
 
 // KindKinesis is the source kind for an Amazon Kinesis data stream.
@@ -224,10 +279,10 @@ func (s *Store) Path(name string) string {
 // runner having a matching read path.
 func validKind(kind string) error {
 	switch kind {
-	case "http", "s3", KindUnityCatalog, KindKinesis:
+	case "http", "s3", KindUnityCatalog, KindKinesis, KindSearchConsole:
 		return nil
 	default:
-		return fmt.Errorf("unsupported source kind %q (supported: http, s3, unity-catalog, kinesis)", kind)
+		return fmt.Errorf("unsupported source kind %q (supported: http, s3, unity-catalog, kinesis, search-console)", kind)
 	}
 }
 
@@ -239,6 +294,41 @@ func (s *Spec) normalize() {
 	if s.Kind == "s3" && s.Prefix != "" && !strings.HasSuffix(s.Prefix, "/") {
 		s.Prefix += "/"
 	}
+	if s.Kind == KindSearchConsole && s.SearchType == "" {
+		s.SearchType = "web"
+	}
+}
+
+// validateSearchConsole checks a kind=search-console spec. The credential
+// must name a google-oauth credential; the registry lookup for that lives
+// in the service layer.
+func (s Spec) validateSearchConsole() error {
+	if err := ValidSiteURL(s.SiteURL); err != nil {
+		return err
+	}
+	ok := false
+	for _, t := range SearchTypes {
+		if s.SearchType == t {
+			ok = true
+		}
+	}
+	if !ok {
+		return fmt.Errorf("unsupported search_type %q (%s)", s.SearchType, strings.Join(SearchTypes, ", "))
+	}
+	if s.StartFrom != "" && s.StartFrom != "all" {
+		if _, err := time.Parse("2006-01-02", s.StartFrom); err != nil {
+			return fmt.Errorf("start_from %q must be \"all\" or a date YYYY-MM-DD for kind=search-console", s.StartFrom)
+		}
+	}
+	if s.Credentials == "" {
+		return fmt.Errorf("credentials is required for kind=search-console (a google-oauth credential; try `clavesa credential connect-google <name>`)")
+	}
+	if s.URL != "" || s.Bucket != "" || s.Prefix != "" || s.Format != "" || len(s.ReadOptions) > 0 ||
+		len(s.Partitions) > 0 || s.ManageBucketNotifications || s.NoTrigger || s.Table != "" ||
+		s.Stream != "" || s.Region != "" || s.StartingPosition != "" || s.Endpoint != "" {
+		return fmt.Errorf("kind=search-console takes only site_url, search_type, start_from and credentials (url, bucket, prefix, format, read options, partitions, table, stream, region, starting_position, endpoint, manage_bucket_notifications and no_trigger are not valid)")
+	}
+	return nil
 }
 
 // validate runs name/kind/spec consistency checks before write.
@@ -248,6 +338,12 @@ func (s Spec) validate() error {
 	}
 	if err := validKind(s.Kind); err != nil {
 		return err
+	}
+	if s.Kind == KindSearchConsole {
+		return s.validateSearchConsole()
+	}
+	if s.SiteURL != "" || s.SearchType != "" {
+		return fmt.Errorf("site_url and search_type are only valid for kind=search-console (got kind=%q)", s.Kind)
 	}
 	if s.Kind != KindKinesis && (s.Stream != "" || s.Region != "" || s.StartingPosition != "" || s.Endpoint != "") {
 		return fmt.Errorf("stream, region, starting_position and endpoint are only valid for kind=kinesis (got kind=%q)", s.Kind)

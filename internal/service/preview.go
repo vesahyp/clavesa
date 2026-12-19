@@ -282,7 +282,7 @@ func (s *Service) resolveInputData(ctx context.Context, g *graph.PipelineGraph, 
 				if err != nil {
 					return nil, fmt.Errorf("preview input %q references source %q which is not registered: %w", alias, name, err)
 				}
-				if spec.Credentials != "" {
+				if spec.Credentials != "" && spec.Kind != sources.KindSearchConsole {
 					return nil, fmt.Errorf("preview input %q: source %q uses credentials; preview does not yet resolve them (works in `pipeline run`)", alias, name)
 				}
 				res, err := s.fetchRegistrySourceRows(ctx, spec, 500)
@@ -348,7 +348,7 @@ func (s *Service) PreviewRegistrySource(ctx context.Context, name string, offset
 	if err != nil {
 		return nil, err
 	}
-	if spec.Credentials != "" {
+	if spec.Credentials != "" && spec.Kind != sources.KindSearchConsole {
 		return nil, fmt.Errorf("source %q uses credentials; preview does not yet resolve them (works in `pipeline run`)", name)
 	}
 	res, err := s.fetchRegistrySourceRows(ctx, spec, 500)
@@ -413,6 +413,14 @@ func (s *Service) fetchRegistrySourceRows(ctx context.Context, spec sources.Spec
 		return nil, fmt.Errorf("source %q is a Unity Catalog table (%s): previewing it needs a deployed pipeline and the Databricks connection, so run the pipeline in the cloud instead", spec.Name, spec.Table)
 	case sources.KindKinesis:
 		return nil, fmt.Errorf("source %q is a Kinesis stream (%s): previewing it needs a pipeline run, which drains the stream", spec.Name, spec.Stream)
+	case sources.KindSearchConsole:
+		// The runner's search_console module, in preview mode: the last 7
+		// days, no watermark.
+		rows, err := preview.FetchSearchConsoleRows(ctx, s.workspace, spec, limit)
+		if err != nil {
+			return nil, err
+		}
+		return &preview.PreviewResult{Items: rows, Schema: preview.SearchConsoleSchema, Total: len(rows)}, nil
 	default:
 		return nil, fmt.Errorf("source kind %q not supported in preview", spec.Kind)
 	}

@@ -138,7 +138,7 @@ func deployAll(cmd *cobra.Command, autoApprove, planOnly bool) error {
 		// and that includes the orchestration shape, not just the apply.
 		// Runs in plan-only mode too so `clavesa plan` previews exactly
 		// what `clavesa deploy` would apply.
-		if err := svc.SyncOrchestration(absDir, ""); err != nil {
+		if err := svc.SyncOrchestrationForDeploy(absDir); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Pipeline %s failed: orchestration sync: %v\n", info.Name, err)
 			failures = append(failures, fmt.Sprintf("%s: orchestration sync: %v", info.Name, err))
 			continue

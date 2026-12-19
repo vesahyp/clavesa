@@ -7,6 +7,9 @@ Delete a registered credential.
 Refuses if any source in the workspace references it. Use --force to
 delete anyway (intended for scripted teardown).
 
+A secret in Secrets Manager (arn:aws:secretsmanager:...) stays in AWS;
+the command prints, on stderr, its ARN and the command that deletes it.
+
 ## Usage
 
 ```

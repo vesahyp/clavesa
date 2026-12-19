@@ -8,6 +8,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -116,6 +117,7 @@ func toAPISpec(s tuiservice.SourceSpec) api.SourceSpec {
 		Table:                     s.Table,
 		Stream:                    s.Stream, Region: s.Region,
 		StartingPosition: s.StartingPosition, Endpoint: s.Endpoint,
+		SiteURL: s.SiteURL, SearchType: s.SearchType,
 	}
 }
 
@@ -130,6 +132,7 @@ func toServiceSpec(s api.SourceSpec) tuiservice.SourceSpec {
 		Table:                     s.Table,
 		Stream:                    s.Stream, Region: s.Region,
 		StartingPosition: s.StartingPosition, Endpoint: s.Endpoint,
+		SiteURL: s.SiteURL, SearchType: s.SearchType,
 	}
 }
 
@@ -220,7 +223,7 @@ func toServiceDashboard(d api.Dashboard) tuiservice.Dashboard {
 		ws[i] = tuiservice.DashboardWidget{
 			ID: x.ID, Type: x.Type, Title: x.Title, Dataset: x.Dataset,
 			ValueField: x.ValueField, XField: x.XField, YField: x.YField,
-			SeriesFields: x.SeriesFields, LineField: x.LineField,
+			SeriesFields: x.SeriesFields, LineField: x.LineField, Horizontal: x.Horizontal,
 			RegionField: x.RegionField, TooltipField: x.TooltipField,
 			Layout: tuiservice.DashboardWidgetLayout{X: x.Layout.X, Y: x.Layout.Y, W: x.Layout.W, H: x.Layout.H},
 		}
@@ -249,7 +252,7 @@ func toAPIDashboard(d tuiservice.Dashboard) api.Dashboard {
 		ws[i] = api.DashboardWidget{
 			ID: x.ID, Type: x.Type, Title: x.Title, Dataset: x.Dataset,
 			ValueField: x.ValueField, XField: x.XField, YField: x.YField,
-			SeriesFields: x.SeriesFields, LineField: x.LineField,
+			SeriesFields: x.SeriesFields, LineField: x.LineField, Horizontal: x.Horizontal,
 			RegionField: x.RegionField, TooltipField: x.TooltipField,
 			Layout: api.DashboardWidgetLayout{X: x.Layout.X, Y: x.Layout.Y, W: x.Layout.W, H: x.Layout.H},
 		}
@@ -343,6 +346,27 @@ func (e *credInUseError) InUseUsages() []api.CredentialUsage {
 	return out
 }
 
+func (b credentialRegistryBridge) StartGoogleConnect(req api.GoogleConnectRequest) (api.GoogleConnectStart, error) {
+	start, err := b.svc.StartGoogleConnectLoopback(req.Name, req.Store, tuiservice.GoogleClientInput{
+		ClientID: req.ClientID, ClientSecretEnv: req.ClientSecretEnv, ClientFile: req.ClientFile,
+	})
+	if err != nil {
+		if errors.Is(err, tuiservice.ErrGooglePortBusy) {
+			return api.GoogleConnectStart{}, fmt.Errorf("%w: %s", api.ErrGooglePortBusy, err.Error())
+		}
+		return api.GoogleConnectStart{}, err
+	}
+	return api.GoogleConnectStart{AuthURL: start.AuthURL, State: start.State}, nil
+}
+
+func (b credentialRegistryBridge) GoogleConnectStatus(state string) (api.GoogleConnectStatus, bool) {
+	st, ok := b.svc.GoogleConnectState(state)
+	if !ok {
+		return api.GoogleConnectStatus{}, false
+	}
+	return api.GoogleConnectStatus{Status: st.Status, Credential: st.Credential, Error: st.Error}, true
+}
+
 func (b credentialRegistryBridge) AddCredential(spec api.CredentialSpec) (api.CredentialSpec, error) {
 	stored, err := b.svc.AddCredential(toServiceCred(spec))
 	if err != nil {
@@ -371,16 +395,16 @@ func (b credentialRegistryBridge) GetCredential(name string) (api.CredentialSpec
 	return toAPICred(c), nil
 }
 
-func (b credentialRegistryBridge) DeleteCredential(name string, force bool) error {
-	err := b.svc.DeleteCredential(name, force)
+func (b credentialRegistryBridge) DeleteCredential(name string, force bool) (string, error) {
+	left, err := b.svc.DeleteCredential(name, force)
 	if err == nil {
-		return nil
+		return left, nil
 	}
 	var inUse *tuiservice.ErrCredentialInUse
 	if errors.As(err, &inUse) {
-		return &credInUseError{inner: inUse}
+		return "", &credInUseError{inner: inUse}
 	}
-	return err
+	return "", err
 }
 
 // notebookRegistryBridge adapts service.Service onto api.NotebookRegistry.

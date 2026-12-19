@@ -26,6 +26,13 @@ output:
   clavesa source register events --from kinesis://my-stream
   clavesa source register events --kind kinesis --stream my-stream --region eu-west-1 --starting-position LATEST
 
+Google Search Console takes --kind search-console, the property in
+--site-url (sc-domain:<domain> or a URL prefix) and a google-oauth
+credential (clavesa credential connect-google). The first run imports the
+16 months the API keeps unless --start-from gives a date (YYYY-MM-DD):
+
+  clavesa source add search --kind search-console --site-url sc-domain:example.com --credentials gsc
+
 --format is inferred from the trailing filename when omitted. Pass
 --attach <pipeline-dir> --to <transform> [--as <alias>] to attach the
 new source to a pipeline in one step.
@@ -55,14 +62,16 @@ clavesa source register <name> [flags]
       --endpoint string              kind=kinesis: endpoint URL override (LocalStack)
       --format string                data format (parquet, csv, json, tsv); inferred from filename if omitted
       --from string                  URL shorthand: https://… for kind=http, s3://… for kind=s3, uc://catalog.schema.table for kind=unity-catalog, kinesis://<stream> for kind=kinesis
-      --kind string                  source kind (http, s3, unity-catalog, kinesis); inferred from --from when omitted
+      --kind string                  source kind (http, s3, unity-catalog, kinesis, search-console); inferred from --from when omitted
       --manage-notifications         kind=s3: have terraform manage the bucket's EventBridge notification config (authoritative — replaces existing notification config). Default off; only enable when clavesa owns the source bucket
       --no-trigger                   kind=s3: new files do not start runs; the pipeline runs on its schedule and drains the queue then
       --partitions strings           kind=s3: comma-separated Hive partition keys (e.g. year,month,day) for partition-column recovery
       --prefix string                S3 key prefix (kind=s3); auto-suffixed with /
       --read-option stringToString   repeatable Spark read option for delimited text (format=tsv/csv): delimiter, comment, header, columns (e.g. --read-option delimiter=$'\t' --read-option header=false) (default [])
       --region string                Kinesis stream region (kind=kinesis); default is the deploy region
-      --start-from string            kind=s3 with --partitions: first-run seed before queue-drain takes over ("all" | "now" | "<cursor>")
+      --search-type string           kind=search-console: web (default), image, video, news or discover
+      --site-url string              kind=search-console: the Search Console property, sc-domain:<domain> or an http(s):// URL prefix
+      --start-from string            kind=s3 with --partitions: first-run seed before queue-drain takes over ("all" | "now" | "<cursor>"); kind=search-console: "all" (default, 16 months) or a date YYYY-MM-DD
       --starting-position string     kind=kinesis: TRIM_HORIZON (default, oldest record) or LATEST
       --stream string                Kinesis data stream name (kind=kinesis)
       --table string                 Unity Catalog table <catalog>.<schema>.<table> (kind=unity-catalog; needs clavesa workspace connect databricks)

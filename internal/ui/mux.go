@@ -291,6 +291,13 @@ const PostReadRoute = "POST /dashboards/query"
 // PostReadRoutes are the patterns of every POST ReadOnlyGuard lets pass.
 var PostReadRoutes = []string{PostReadRoute, "POST /segments/query", "POST /segments/saved", "POST /segments/mapping", "POST /segments/notes"}
 
+// ConnectStartPath matches the one write of the hosted server (ADR-044):
+// POST /w/<name>/api/connect/google/start, which stores a Google consent
+// in Secrets Manager. Only at the hosted mount point: it is no route of
+// a workspace mux, and the hosted server answers it before any
+// workspace mux runs.
+var ConnectStartPath = regexp.MustCompile(`^/w/[^/]+/api/connect/google/start$`)
+
 // IsPostReadRoute reports whether pattern is one of PostReadRoutes.
 func IsPostReadRoute(pattern string) bool {
 	for _, p := range PostReadRoutes {
@@ -309,11 +316,12 @@ func IsPostReadRoute(pattern string) bool {
 // dashboard spec (api.DashboardsHandler.WithDeployedSQLOnly); POST
 // /segments/query, which runs no SQL from the request (ADR-037); and POST
 // /segments/saved, which writes only the saved-segment store. POST
-// /data/query stays refused.
+// /data/query stays refused. One more POST passes at the hosted mount
+// only: ConnectStartPath (ADR-044).
 func ReadOnlyGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead ||
-			(r.Method == http.MethodPost && postReadRE.MatchString(r.URL.Path)) {
+			(r.Method == http.MethodPost && (postReadRE.MatchString(r.URL.Path) || ConnectStartPath.MatchString(r.URL.Path))) {
 			next.ServeHTTP(w, r)
 			return
 		}

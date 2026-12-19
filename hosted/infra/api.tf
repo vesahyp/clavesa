@@ -124,6 +124,68 @@ resource "aws_iam_role_policy" "api" {
   })
 }
 
+# The Google connect (ADR-044), only when var.google_connect_enabled is
+# true (default false: ADR-044 is Proposed) and its SSM parameter
+# exists: create a Google refresh token in Secrets Manager under
+# clavesa/connect/*, and never read one back (no GetSecretValue); read
+# the OAuth client at request time; keep the pending records and the
+# audit lines in the data bucket under connect/.
+resource "aws_iam_role_policy" "api_google_connect" {
+  count = local.google_connect_enabled ? 1 : 0
+  name  = "${local.api_name}-google-connect"
+  role  = aws_iam_role.api.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      # CreateSecret only: a connect never writes over a secret that
+      # exists (no PutSecretValue), so it cannot replace another
+      # person's token.
+      {
+        Sid      = "ConnectSecrets"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:CreateSecret", "secretsmanager:DescribeSecret", "secretsmanager:TagResource"]
+        Resource = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:clavesa/connect/*"
+      },
+      {
+        Sid      = "ConnectClient"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:${var.region}:${local.account_id}:parameter${var.google_connect_parameter}"
+      },
+      {
+        # The SecureString's key is the account's aws/ssm key; only
+        # through SSM in this region.
+        Sid      = "ConnectClientDecrypt"
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = "arn:aws:kms:${var.region}:${local.account_id}:key/*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "ssm.${var.region}.amazonaws.com" }
+        }
+      },
+      {
+        Sid      = "ConnectRecords"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.data.arn}/connect/*"
+      },
+    ]
+  })
+}
+
+# A pending connect that never got its callback: the Lambda refuses it
+# after 10 minutes; S3 removes it the next day. The audit lines stay.
+resource "aws_s3_bucket_lifecycle_configuration" "data" {
+  count  = local.google_connect_enabled ? 1 : 0
+  bucket = aws_s3_bucket.data.id
+  rule {
+    id     = "connect-pending"
+    status = "Enabled"
+    filter { prefix = "connect/pending/" }
+    expiration { days = 1 }
+  }
+}
+
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/aws/lambda/${local.api_name}"
   retention_in_days = 14
@@ -159,10 +221,15 @@ resource "aws_lambda_function" "api" {
       WORK_ROOT          = "/tmp/ws"
       HOME               = "/tmp"
       CLAVESA_TIME_ZONE  = var.time_zone
+      # ADR-044: empty unless var.google_connect_enabled and the
+      # parameter exists, so the connect routes answer 404 and the UI
+      # hides the button.
+      GOOGLE_CONNECT_PARAMETER = local.google_connect_enabled ? var.google_connect_parameter : ""
+      UI_DOMAIN                = var.ui_domain
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.api, aws_iam_role_policy.api]
+  depends_on = [aws_cloudwatch_log_group.api, aws_iam_role_policy.api, aws_iam_role_policy.api_google_connect]
 }
 
 # An EventBridge refresh that fails is not retried: the alarm reports

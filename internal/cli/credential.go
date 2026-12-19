@@ -23,8 +23,10 @@ A credential is a named entry recording how to authenticate an outbound
 request — never the secret material itself. Sources reference credentials
 by name via --credentials.
 
-Kinds: header (source fetches) and databricks-oauth (the Unity Catalog
-publish, see clavesa workspace connect databricks). Three secret backends:
+Kinds: header (source fetches), databricks-oauth (the Unity Catalog
+publish, see clavesa workspace connect databricks) and google-oauth (a
+search-console source, see clavesa credential connect-google). Three secret
+backends:
   arn:aws:secretsmanager:...   cloud-native, runtime fetch via Secrets Manager
   env:VAR_NAME                 local-only (rejected for cloud deploys)
   file:<workspace-rel>         local-only, gitignored under .clavesa/credentials/*.secret
@@ -40,6 +42,7 @@ Examples:
 	}
 	cmd.AddCommand(
 		newCredentialRegisterCmd(),
+		newCredentialConnectGoogleCmd(),
 		newCredentialListCmd(),
 		newCredentialShowCmd(),
 		newCredentialDeleteCmd(),
@@ -50,8 +53,9 @@ Examples:
 func newCredentialRegisterCmd() *cobra.Command {
 	var kind, header, prefix, secret, clientID string
 	cmd := &cobra.Command{
-		Use:   "register <name>",
-		Short: "Register a new credential",
+		Use:     "register <name>",
+		Aliases: []string{"add"},
+		Short:   "Register a new credential",
 		Long: `Register a new credential.
 
 Kinds:
@@ -59,6 +63,10 @@ Kinds:
   databricks-oauth  a Databricks service principal for the Unity Catalog
                     publish (--client-id is its application ID; --secret
                     points at its OAuth secret)
+  google-oauth      a Google refresh token for a search-console source
+                    (--secret points at JSON {client_id, client_secret,
+                    refresh_token}; clavesa credential connect-google
+                    makes one with a browser consent)
 
 Example:
   clavesa credential register dbx-sp --kind databricks-oauth \
@@ -87,6 +95,10 @@ Example:
 				if header != "" || prefix != "" {
 					return fmt.Errorf("--header and --value-prefix are only valid with --kind %s", credentials.KindHeader)
 				}
+			case credentials.KindGoogleOAuth:
+				if header != "" || prefix != "" || clientID != "" {
+					return fmt.Errorf("--kind %s takes only --secret (a JSON {client_id, client_secret, refresh_token}); clavesa credential connect-google writes one for you", credentials.KindGoogleOAuth)
+				}
 			}
 			svc, _, err := newService(cmd)
 			if err != nil {
@@ -105,7 +117,7 @@ Example:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&kind, "kind", credentials.KindHeader, "credential kind: header or databricks-oauth")
+	cmd.Flags().StringVar(&kind, "kind", credentials.KindHeader, "credential kind: header, databricks-oauth or google-oauth")
 	cmd.Flags().StringVar(&clientID, "client-id", "", "Databricks service principal application ID (kind=databricks-oauth)")
 	cmd.Flags().StringVar(&header, "header", "", "HTTP header name to inject (kind=header)")
 	cmd.Flags().StringVar(&prefix, "value-prefix", "", "value prepended to the resolved secret (e.g. \"Bearer \")")
@@ -232,17 +244,24 @@ func newCredentialDeleteCmd() *cobra.Command {
 		Long: `Delete a registered credential.
 
 Refuses if any source in the workspace references it. Use --force to
-delete anyway (intended for scripted teardown).`,
+delete anyway (intended for scripted teardown).
+
+A secret in Secrets Manager (arn:aws:secretsmanager:...) stays in AWS;
+the command prints, on stderr, its ARN and the command that deletes it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, _, err := newService(cmd)
 			if err != nil {
 				return err
 			}
-			if err := svc.DeleteCredential(args[0], force); err != nil {
+			left, err := svc.DeleteCredential(args[0], force)
+			if err != nil {
 				return err
 			}
 			fmt.Printf("Deleted credential: %s\n", args[0])
+			if left != "" {
+				fmt.Fprintln(os.Stderr, service.LeftSecretMessage(left))
+			}
 			return nil
 		},
 	}

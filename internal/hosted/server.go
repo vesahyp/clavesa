@@ -71,6 +71,10 @@ type Server struct {
 	// list.
 	Stats StatsReader
 
+	// Connect is the Google connect (ADR-044, connect.go); nil when no
+	// OAuth client is configured: its routes answer 404.
+	Connect *GoogleConnect
+
 	// RetryWait is the pause between summary attempts while a finished
 	// run is not in the summary yet; RetryAttempts how many attempts.
 	RetryWait     time.Duration
@@ -113,6 +117,10 @@ func NewServer(reg []Entry, wk service.HostedWellKnown, store SummaryStore, open
 //	GET /.well-known/clavesa.json   the join settings (public)
 //	GET /api/workspaces             the registry with the stored summaries
 //	GET /api/stats                  the hosted UI's traffic rollup (stats/ui.json)
+//	GET /api/connect/google         whether the Google connect is configured (ADR-044)
+//	GET /api/connect/google/callback  the connect's callback (connect.go)
+//	POST /w/<name>/api/connect/google/start  the connect's start, the one
+//	                                write ui.ReadOnlyGuard lets through here
 //	/w/<name>/api/workspace/summary the stored summary; ?live=1 computes it
 //	/w/<name>/api/...               that workspace's BuildWorkspaceMux
 //
@@ -138,6 +146,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.serveStats(w, r)
 		return
+	case path == "/api/connect/google":
+		s.serveConnectConfig(w, r)
+		return
+	case path == "/api/connect/google/callback":
+		s.serveConnectCallback(w, r)
+		return
 	}
 	name, rest, ok := splitWorkspacePath(path)
 	if !ok || !(rest == "/api" || strings.HasPrefix(rest, "/api/")) {
@@ -152,6 +166,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !known {
 		httputil.WriteError(w, http.StatusNotFound, "unknown workspace: "+name)
+		return
+	}
+	if isConnectStart(rest) {
+		s.serveConnectStart(w, r, name)
 		return
 	}
 	if refusesPreview(pathpkg.Clean(strings.TrimPrefix(rest, "/api"))) {

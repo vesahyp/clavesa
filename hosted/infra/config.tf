@@ -8,6 +8,8 @@
 # var.google_parameter: {"client_id": "...", "client_secret": "..."}
 #   Optional. Looked up by path, so its absence is not an error: no
 #   parameter, no Google IdP, no Google button.
+# var.google_connect_parameter: {"client_id": "...", "client_secret": "..."}
+#   Optional, the same way: no parameter, no Google connect (ADR-044).
 ########################################################################
 
 data "aws_ssm_parameter" "config" {
@@ -43,6 +45,25 @@ locals {
   google_exists = var.google_parameter != "" && contains(
     try(data.aws_ssm_parameters_by_path.google_dir[0].names, []),
     var.google_parameter,
+  )
+}
+
+# The Google connect's client (ADR-044), found the same way. Only its
+# existence is read here: the Lambda reads the value at request time, so
+# the client secret never enters the state.
+data "aws_ssm_parameters_by_path" "google_connect_dir" {
+  count           = var.google_connect_enabled && var.google_connect_parameter != "" ? 1 : 0
+  path            = regex("^(.*)/[^/]+$", var.google_connect_parameter)[0]
+  recursive       = false
+  with_decryption = false
+}
+
+locals {
+  # Off unless var.google_connect_enabled: the parameter alone does not
+  # turn the connect on (ADR-044 is Proposed).
+  google_connect_enabled = var.google_connect_enabled && var.google_connect_parameter != "" && contains(
+    try(data.aws_ssm_parameters_by_path.google_connect_dir[0].names, []),
+    var.google_connect_parameter,
   )
 }
 

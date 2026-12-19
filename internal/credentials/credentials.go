@@ -17,6 +17,7 @@ package credentials
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/vesahyp/clavesa/internal/registry"
@@ -39,6 +40,11 @@ const (
 	// OAuth secret, used for the Unity Catalog publish (ADR-027). Sources
 	// cannot reference it; only the workspace's Databricks connection can.
 	KindDatabricksOAuth = "databricks-oauth"
+	// KindGoogleOAuth is a Google OAuth refresh token for a
+	// search-console source. The secret is a JSON document
+	// {client_id, client_secret, refresh_token}; `clavesa credential
+	// connect-google` writes it.
+	KindGoogleOAuth = "google-oauth"
 )
 
 // Spec is the on-disk shape of one credential. The Secret field is a
@@ -91,6 +97,28 @@ func (s Spec) SecretBackend() string {
 		return "file"
 	default:
 		return ""
+	}
+}
+
+// LocalRunnerDescriptor is the credential object a local run or preview
+// hands the runner. A workspace-relative file: reference is made absolute
+// against workspaceRoot: the runner opens the path as given, and the
+// credentials dir is mounted into the container at its host path, so a
+// relative path would resolve against the container's working dir and not
+// be found.
+func LocalRunnerDescriptor(workspaceRoot string, c Spec) map[string]any {
+	secret := c.Secret
+	if rel, ok := strings.CutPrefix(secret, "file:"); ok && !filepath.IsAbs(rel) {
+		secret = "file:" + filepath.Join(workspaceRoot, rel)
+	}
+	if c.Kind == KindGoogleOAuth {
+		return map[string]any{"kind": c.Kind, "secret": secret}
+	}
+	return map[string]any{
+		"kind":         c.Kind,
+		"header_name":  c.HeaderName,
+		"value_prefix": c.ValuePrefix,
+		"secret":       secret,
 	}
 }
 
@@ -150,8 +178,12 @@ func (s Spec) validate() error {
 		if s.HeaderName != "" || s.ValuePrefix != "" {
 			return fmt.Errorf("header_name and value_prefix are only valid for kind=%s", KindHeader)
 		}
+	case KindGoogleOAuth:
+		if s.ClientID != "" || s.HeaderName != "" || s.ValuePrefix != "" {
+			return fmt.Errorf("kind=%s takes only a secret (client_id, header_name and value_prefix are not valid; the client ID is inside the secret)", KindGoogleOAuth)
+		}
 	default:
-		return fmt.Errorf("unsupported credential kind %q (supported: %s, %s)", s.Kind, KindHeader, KindDatabricksOAuth)
+		return fmt.Errorf("unsupported credential kind %q (supported: %s, %s, %s)", s.Kind, KindHeader, KindDatabricksOAuth, KindGoogleOAuth)
 	}
 	if s.Secret == "" {
 		return fmt.Errorf("secret reference is required (arn:aws:secretsmanager:..., env:VAR, or file:<path>)")
@@ -169,6 +201,16 @@ func (s *Store) Add(spec Spec) error {
 		return err
 	}
 	return s.reg.Create(spec.Name, spec)
+}
+
+// Update overwrites an existing credential spec. A missing credential is
+// an error. Used by the Google connect flow when a credential is
+// connected again (a new refresh token).
+func (s *Store) Update(spec Spec) error {
+	if err := spec.validate(); err != nil {
+		return err
+	}
+	return s.reg.Update(spec.Name, spec)
 }
 
 // Get reads one credential by name. Returns os.ErrNotExist when absent.

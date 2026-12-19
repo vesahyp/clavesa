@@ -216,6 +216,12 @@ func (s *Service) normalizeSourceSpec(spec SourceSpec) (SourceSpec, error) {
 		if cred.Kind == credentials.KindDatabricksOAuth {
 			return SourceSpec{}, fmt.Errorf("credential %q is kind %s; a source needs a header credential (databricks-oauth is only for `clavesa workspace connect databricks`)", spec.Credentials, cred.Kind)
 		}
+		if spec.Kind == sources.KindSearchConsole && cred.Kind != credentials.KindGoogleOAuth {
+			return SourceSpec{}, fmt.Errorf("credential %q is kind %s; a search-console source needs a %s credential (try `clavesa credential connect-google <name>`)", spec.Credentials, cred.Kind, credentials.KindGoogleOAuth)
+		}
+		if spec.Kind != sources.KindSearchConsole && cred.Kind == credentials.KindGoogleOAuth {
+			return SourceSpec{}, fmt.Errorf("credential %q is kind %s; only a search-console source can use it", spec.Credentials, cred.Kind)
+		}
 	}
 	return spec, nil
 }
@@ -454,6 +460,10 @@ func (s *Service) resolveSourceForAttach(name string) (kind string, resolved map
 	case sources.KindKinesis:
 		// Like http: the legacy sentinel, resolved at orchestration time.
 		return sources.KindKinesis, nil, "sources." + spec.Name, nil
+	case sources.KindSearchConsole:
+		// Like http: the legacy sentinel, resolved at run / orchestration
+		// time, so a credential or site_url edit flows through.
+		return sources.KindSearchConsole, nil, "sources." + spec.Name, nil
 	default:
 		return "", nil, "", fmt.Errorf("source %q kind %q not supported", name, spec.Kind)
 	}

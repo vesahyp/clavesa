@@ -20,6 +20,7 @@ import (
 	"github.com/vesahyp/clavesa/internal/graph"
 	"github.com/vesahyp/clavesa/internal/hclparser"
 	"github.com/vesahyp/clavesa/internal/service"
+	"github.com/vesahyp/clavesa/internal/sources"
 	"github.com/vesahyp/clavesa/internal/workspace"
 )
 
@@ -380,7 +381,7 @@ That preflight runs as part of` + " `workspace deploy`" + `.
 			// applies this binary's emitter output, not whatever an older
 			// version left behind. SyncOrchestration also enforces the
 			// ADR-016 §5 schema-ownership gate, so no separate preflight.
-			if err := svc.SyncOrchestration(dir, ""); err != nil {
+			if err := svc.SyncOrchestrationForDeploy(dir); err != nil {
 				return err
 			}
 			fmt.Printf("Synced orchestration.tf (emitter %s).\n", service.ModuleVersion)
@@ -702,7 +703,7 @@ turns it off.
 			// --force-node implies a scoped --force; defend in depth.
 			effectiveForce := force || len(forceNodes) > 0
 			if effectiveForce {
-				warnForceAppendWithoutMergeKeys(&g, forceNodes)
+				warnForceAppendWithoutMergeKeys(ws, &g, forceNodes)
 			}
 
 			// ADR-024: compute is a per-action execution-placement choice on
@@ -758,7 +759,11 @@ turns it off.
 // run re-reads the full source range; an append+no-keys output writes
 // duplicates. Don't refuse — the operator may want exactly this; just
 // surface the risk so it can't surprise them.
-func warnForceAppendWithoutMergeKeys(g *graph.PipelineGraph, forceNodes []string) {
+//
+// A node that reads a Search Console source gets no warning: the runner
+// replaces the days such an input re-reads in its append outputs (Delta
+// replaceWhere on `date`), so a forced run does not double them.
+func warnForceAppendWithoutMergeKeys(ws string, g *graph.PipelineGraph, forceNodes []string) {
 	scope := map[string]bool{}
 	for _, n := range forceNodes {
 		scope[n] = true
@@ -769,6 +774,9 @@ func warnForceAppendWithoutMergeKeys(g *graph.PipelineGraph, forceNodes []string
 			continue
 		}
 		if len(scope) > 0 && !scope[n.ID] {
+			continue
+		}
+		if readsSearchConsole(ws, n) {
 			continue
 		}
 		defs, _ := n.Config["output_definitions"].(map[string]interface{})
@@ -797,6 +805,32 @@ func warnForceAppendWithoutMergeKeys(g *graph.PipelineGraph, forceNodes []string
 			)
 		}
 	}
+}
+
+// readsSearchConsole reports whether one of the node's registry source
+// inputs is a Search Console source.
+func readsSearchConsole(ws string, n *graph.Node) bool {
+	srcInputs, _ := n.Config["source_inputs"].(map[string]interface{})
+	if len(srcInputs) == 0 {
+		return false
+	}
+	store := sources.New(ws)
+	for _, raw := range srcInputs {
+		name := ""
+		switch v := raw.(type) {
+		case string:
+			name = strings.TrimPrefix(v, "sources.")
+		case map[string]interface{}:
+			name, _ = v["spec_name"].(string)
+		}
+		if name == "" {
+			continue
+		}
+		if spec, err := store.Get(name); err == nil && spec.Kind == sources.KindSearchConsole {
+			return true
+		}
+	}
+	return false
 }
 
 // runLocalPipeline preserves the pre-dispatch behavior — DAG walk + runner

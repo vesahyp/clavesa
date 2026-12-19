@@ -1,0 +1,151 @@
+{
+  "title": "Search Console",
+  "controls": [
+    {
+      "name": "tr",
+      "type": "time_range",
+      "label": "Date range",
+      "default": "now-30d"
+    }
+  ],
+  "datasets": [
+    {
+      "name": "site_per_day",
+      "dir": "search",
+      "sql": "SELECT date AS x, SUM(clicks) AS clicks, SUM(impressions) AS impressions FROM clavesa_cookbook__search.search_console WHERE grain = 'site' AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY date ORDER BY date"
+    },
+    {
+      "name": "position_per_day",
+      "dir": "search",
+      "sql": "SELECT date AS x, SUM(position * impressions) / SUM(impressions) AS y FROM clavesa_cookbook__search.search_console WHERE grain = 'site' AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY date HAVING SUM(impressions) > 0 ORDER BY date"
+    },
+    {
+      "name": "hidden_share_per_day",
+      "dir": "search",
+      "sql": "SELECT date AS x, 1 - CAST(SUM(CASE WHEN grain = 'query' THEN clicks ELSE 0 END) AS DOUBLE) / SUM(CASE WHEN grain = 'site' THEN clicks ELSE 0 END) AS y FROM clavesa_cookbook__search.search_console WHERE grain IN ('site', 'query') AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY date HAVING SUM(CASE WHEN grain = 'site' THEN clicks ELSE 0 END) > 0 ORDER BY date"
+    },
+    {
+      "name": "top_queries",
+      "dir": "search",
+      "sql": "SELECT query AS x, SUM(clicks) AS y FROM clavesa_cookbook__search.search_console WHERE grain = 'query' AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY query ORDER BY y DESC, query LIMIT 10"
+    },
+    {
+      "name": "top_pages",
+      "dir": "search",
+      "sql": "SELECT regexp_replace(page, '^https?://(www[.])?', '') AS x, SUM(clicks) AS y FROM clavesa_cookbook__search.search_console WHERE grain = 'page' AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY page ORDER BY y DESC, page LIMIT 10"
+    },
+    {
+      "name": "clicks_by_country",
+      "dir": "search",
+      "sql": "SELECT upper(country) AS country, SUM(clicks) AS clicks FROM clavesa_cookbook__search.search_console WHERE grain = 'country' AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY upper(country) ORDER BY clicks DESC"
+    },
+    {
+      "name": "clicks_by_device",
+      "dir": "search",
+      "sql": "SELECT device AS x, SUM(clicks) AS clicks FROM clavesa_cookbook__search.search_console WHERE grain = 'device' AND date BETWEEN CAST(substr({{tr.start}}, 1, 10) AS DATE) AND CAST(substr({{tr.end}}, 1, 10) AS DATE) GROUP BY device ORDER BY clicks DESC"
+    }
+  ],
+  "widgets": [
+    {
+      "id": "clicks-impressions",
+      "type": "bar_line",
+      "title": "Clicks (bars) and impressions (line) per day",
+      "dataset": "site_per_day",
+      "x_field": "x",
+      "y_field": "clicks",
+      "line_field": "impressions",
+      "layout": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 4
+      }
+    },
+    {
+      "id": "position",
+      "type": "line",
+      "title": "Average position per day (weighted by impressions)",
+      "dataset": "position_per_day",
+      "x_field": "x",
+      "y_field": "y",
+      "layout": {
+        "x": 0,
+        "y": 4,
+        "w": 6,
+        "h": 4
+      }
+    },
+    {
+      "id": "hidden-share",
+      "type": "line",
+      "title": "Hidden share of clicks per day (anonymized queries)",
+      "dataset": "hidden_share_per_day",
+      "x_field": "x",
+      "y_field": "y",
+      "layout": {
+        "x": 6,
+        "y": 4,
+        "w": 6,
+        "h": 4
+      }
+    },
+    {
+      "id": "top-queries",
+      "type": "bar",
+      "title": "Top 10 queries by clicks",
+      "dataset": "top_queries",
+      "x_field": "x",
+      "y_field": "y",
+      "horizontal": true,
+      "layout": {
+        "x": 0,
+        "y": 8,
+        "w": 6,
+        "h": 5
+      }
+    },
+    {
+      "id": "top-pages",
+      "type": "bar",
+      "title": "Top 10 pages by clicks",
+      "dataset": "top_pages",
+      "x_field": "x",
+      "y_field": "y",
+      "horizontal": true,
+      "layout": {
+        "x": 6,
+        "y": 8,
+        "w": 6,
+        "h": 5
+      }
+    },
+    {
+      "id": "clicks-country",
+      "type": "world_map",
+      "title": "Clicks by country",
+      "dataset": "clicks_by_country",
+      "value_field": "clicks",
+      "region_field": "country",
+      "layout": {
+        "x": 0,
+        "y": 13,
+        "w": 8,
+        "h": 5
+      }
+    },
+    {
+      "id": "clicks-device",
+      "type": "donut",
+      "title": "Clicks by device",
+      "dataset": "clicks_by_device",
+      "x_field": "x",
+      "value_field": "clicks",
+      "layout": {
+        "x": 8,
+        "y": 13,
+        "w": 4,
+        "h": 5
+      }
+    }
+  ]
+}

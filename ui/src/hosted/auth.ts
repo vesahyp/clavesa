@@ -258,6 +258,9 @@ export async function startGoogleSignIn(): Promise<void> {
 /** On load: finish a Google redirect (?code=&state=). Returns an error
  * message to show, or null. Clears the query either way. */
 export async function finishRedirect(): Promise<string | null> {
+  // Google's redirect of the connect (ADR-044) also carries ?code=&state=;
+  // it is not a sign-in, and GoogleConnect.tsx forwards it to the API.
+  if (window.location.pathname === "/connect/google/callback") return null;
   const q = new URLSearchParams(window.location.search);
   const code = q.get("code");
   const err = q.get("error_description") ?? q.get("error");

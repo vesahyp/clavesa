@@ -17,6 +17,7 @@ Visual ETL for Terraform pipelines
 | &nbsp;&nbsp;[`clavesa bundle run`](clavesa_bundle_run.md) | Run one job of a bundle target on clavesa |
 | &nbsp;&nbsp;[`clavesa bundle switch`](clavesa_bundle_switch.md) | Print the steps and the exact SQL that switch a job's tables from Databricks to clavesa (runs nothing) |
 | [`clavesa credential`](clavesa_credential.md) | Manage workspace credentials (registry) |
+| &nbsp;&nbsp;[`clavesa credential connect-google`](clavesa_credential_connect-google.md) | Connect a Google account for Search Console (browser consent) |
 | &nbsp;&nbsp;[`clavesa credential delete`](clavesa_credential_delete.md) | Delete a registered credential |
 | &nbsp;&nbsp;[`clavesa credential list`](clavesa_credential_list.md) | List registered credentials |
 | &nbsp;&nbsp;[`clavesa credential register`](clavesa_credential_register.md) | Register a new credential |

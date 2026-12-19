@@ -41,6 +41,7 @@ import contextlib
 import datetime as _dt
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -70,6 +71,9 @@ except ImportError:
 
 # ADR-031 Databricks bundle tasks; stdlib-only at import time.
 import bundle_task as _bundle_task  # noqa: E402
+
+# Google Search Console source kind; stdlib-only, no Spark.
+import search_console as _gsc  # noqa: E402
 
 # Directory Spark writes its event log into (see spark_conf.py:
 # spark.eventLog.dir). The runner tails the single log file in here after
@@ -1662,6 +1666,31 @@ def _drain_if_configured(spark, alias: str, src: dict[str, Any], bucket: str, pr
     return df, {"ack": {"queue_url": queue_url, "handles": handles, "region": region}}
 
 
+_ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _replace_window_predicate(windows: list[dict[str, Any]], df: Any) -> str | None:
+    """The Delta replaceWhere for an append output fed by inputs that re-read
+    whole days (Search Console), or None. All windows must name the same
+    column, and the output must have it; the predicate spans the union of
+    the windows."""
+    if not windows:
+        return None
+    cols = {w["column"] for w in windows}
+    if len(cols) != 1:
+        return None
+    col = cols.pop()
+    if col not in df.schema.fieldNames():
+        print(f"[clavesa] output has no column {col!r}: rows of re-read days are appended, not replaced",
+              file=sys.stderr, flush=True)
+        return None
+    start = min(w["start"] for w in windows)
+    end = max(w["end"] for w in windows)
+    if not (_ISO_DAY_RE.match(start) and _ISO_DAY_RE.match(end)):
+        raise RuntimeError(f"replace window has a bad day: {start!r}..{end!r}")
+    return f"`{col}` >= DATE '{start}' AND `{col}` <= DATE '{end}'"
+
+
 def _resolve_input(spark, alias: str, src: Any, backfill: dict[str, Any] | None = None, forced: bool = False) -> tuple[Any, dict[str, Any] | None]:
     """Returns (DataFrame, watermark_advance_record).
 
@@ -1702,6 +1731,62 @@ def _resolve_input(spark, alias: str, src: Any, backfill: dict[str, Any] | None 
         headers = _resolve_http_headers(src.get("credentials"))
         local_path = _download_http_to_tmp(url, headers=headers)
         return _read_path_format(spark, local_path, fmt, read_options=src.get("read_options") or {}), None
+
+    if kind == "search_console":
+        # Google Search Console: rows fetched with urllib, cursor = last
+        # imported day, kept as the input's watermark and advanced only
+        # after all outputs commit (like the partitioned s3 path).
+        from pyspark.sql import types as T  # noqa: PLC0415
+
+        alias_key = str(src.get("alias") or alias)
+        preview = os.environ.get("CLAVESA_PREVIEW") == "1"
+        tracked = bool(os.environ.get("CLAVESA_WATERMARKS")) and not preview
+        watermark_uri = _watermark_uri(alias_key) if tracked else None
+        stored = _read_watermark(watermark_uri) if watermark_uri else None
+        cursor = stored[0] if stored else None
+        if forced and cursor:
+            # --force re-reads the full range (start_from), like the other
+            # incremental inputs; the watermark advances again on success.
+            print(
+                f'[clavesa] node "{os.environ.get("CLAVESA_NODE", "")}": force-run, ignoring Search Console cursor {cursor!r}; re-reading from start_from',
+                file=sys.stderr,
+            )
+            cursor = None
+        rows, new_cursor = _gsc.fetch(
+            src, cursor, _dt.datetime.now(_dt.timezone.utc).date(),
+            resolve_secret=_resolve_secret, preview=preview,
+        )
+        if not rows:
+            print(f"[clavesa] input {alias!r}: no new Search Console days after {cursor}", file=sys.stderr)
+        schema = T.StructType([
+            T.StructField("date", T.DateType()),
+            T.StructField("grain", T.StringType()),
+            T.StructField("query", T.StringType()),
+            T.StructField("page", T.StringType()),
+            T.StructField("country", T.StringType()),
+            T.StructField("device", T.StringType()),
+            T.StructField("clicks", T.LongType()),
+            T.StructField("impressions", T.LongType()),
+            T.StructField("ctr", T.DoubleType()),
+            T.StructField("position", T.DoubleType()),
+            T.StructField("search_type", T.StringType()),
+        ])
+        data = [
+            (_dt.date.fromisoformat(r["date"]), r["grain"], r["query"], r["page"], r["country"],
+             r["device"], r["clicks"], r["impressions"], r["ctr"], r["position"], r["search_type"])
+            for r in rows
+        ]
+        df = spark.createDataFrame(data, schema)
+        adv = None
+        if watermark_uri and new_cursor and new_cursor != cursor:
+            adv = {"uri": watermark_uri, "new_cursor": (new_cursor,)}
+        if rows:
+            # The days this run read replace the same days in an append
+            # output (see the append write), so a forced run, or a retry
+            # after a watermark write failed, never doubles them.
+            days = [r["date"] for r in rows]
+            adv = {**(adv or {}), "replace_window": {"column": "date", "start": min(days), "end": max(days)}}
+        return df, adv
 
     if kind == "s3":
         # ADR-017 slice 3: same-account S3 reads via Spark's S3A.
@@ -3103,6 +3188,9 @@ def _run_transform(event, context, run_id="", timer=None):  # noqa: ARG001
     # Incremental inputs that read their upstream's full snapshot this run
     # (a first run, or a forced one): the column stats pass skips them.
     full_snapshot_inputs: list[str] = []
+    # Day windows that an input re-reads whole (Search Console): an append
+    # output replaces those days instead of adding to them.
+    replace_windows: list[dict[str, Any]] = []
     forced = _is_forced(event, my_node)
     # A replace_partitions output replaces every partition in the run's
     # output with the run's rows, so the run must read each touched
@@ -3143,6 +3231,8 @@ def _run_transform(event, context, run_id="", timer=None):  # noqa: ARG001
         input_dfs[alias] = df
         if advance is not None:
             pending_watermarks.append(advance)
+            if advance.get("replace_window"):
+                replace_windows.append(advance["replace_window"])
 
     # Run the transform.
     tr_tok = timer.start("transform")
@@ -3437,7 +3527,18 @@ def _run_transform(event, context, run_id="", timer=None):  # noqa: ARG001
                             print(f"[clavesa] output {key!r}: schema evolved, +{','.join(new_cols)}", file=sys.stderr, flush=True)
                     except Exception:  # table may not exist yet on first append; skip silently
                         pass
-                    df.write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable(table_id)
+                    window = _replace_window_predicate(replace_windows, df)
+                    if window and spark.catalog.tableExists(table_id):
+                        # The input re-read these days whole: replace them
+                        # (one Delta commit), so a forced run or a retry
+                        # never doubles rows. Other days stay.
+                        (df.write.format("delta").mode("overwrite")
+                           .option("replaceWhere", window)
+                           .option("mergeSchema", "true")
+                           .saveAsTable(table_id))
+                        print(f"[clavesa] output {key!r}: replaced rows where {window}", file=sys.stderr, flush=True)
+                    else:
+                        df.write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable(table_id)
             else:
                 if (cluster_cols or partition_cols or create_path) and not spark.catalog.tableExists(table_id):
                     # First create of a clustered/partitioned/located replace

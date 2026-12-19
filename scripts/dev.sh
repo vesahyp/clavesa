@@ -21,7 +21,10 @@ echo "  Frontend: http://localhost:5173"
 echo "  Workspace: $WORKSPACE"
 echo ""
 
-go run ./cmd/clavesa/... ui --no-browser --workspace "$WORKSPACE" &
+# The UI server takes writes only from its own origin; the Vite page
+# posts through Vite's proxy from :5173.
+CLAVESA_UI_ALLOWED_ORIGINS="http://localhost:5173,http://127.0.0.1:5173" \
+    go run ./cmd/clavesa/... ui --no-browser --workspace "$WORKSPACE" &
 (cd ui && npm run dev) &
 
 wait

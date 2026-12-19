@@ -39,3 +39,6 @@ __pycache__/
 # make .venv-tools: the Python tools of verify-cookbook
 /.venv-tools/
 
+
+# make gsc-google-setup: the Chrome profile, state and masked screenshots
+/.google-setup/

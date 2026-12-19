@@ -206,3 +206,35 @@ func TestReadOnly_OnePostRead(t *testing.T) {
 		}
 	}
 }
+
+// TestReadOnly_ConnectStart (ADR-044): POST /w/<name>/api/connect/google/start
+// passes the guard and nothing near it does: no other method, no other
+// mount point, no longer or shorter path. Inside a workspace mux (the
+// stripped path) it stays refused, so only the hosted server's own
+// handler can answer it.
+func TestReadOnly_ConnectStart(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	guarded := ReadOnlyGuard(ok)
+	code := func(method, path string) int {
+		w := httptest.NewRecorder()
+		guarded.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		return w.Code
+	}
+	if c := code(http.MethodPost, "/w/smoke2/api/connect/google/start"); c != http.StatusOK {
+		t.Errorf("POST /w/smoke2/api/connect/google/start: %d, want it passed", c)
+	}
+	for _, path := range []string{
+		"/connect/google/start", "/api/connect/google/start", "/w/smoke2/connect/google/start",
+		"/w/a/b/api/connect/google/start", "/w/smoke2/api/connect/google/start/x",
+		"/w/smoke2/api/connect/google/callback", "/api/connect/google/callback", "/w/smoke2/api/connect/google",
+	} {
+		if c := code(http.MethodPost, path); c != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: %d, want 405", path, c)
+		}
+	}
+	for _, m := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
+		if c := code(m, "/w/smoke2/api/connect/google/start"); c != http.StatusMethodNotAllowed {
+			t.Errorf("%s /w/smoke2/api/connect/google/start: %d, want 405", m, c)
+		}
+	}
+}

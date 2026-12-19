@@ -55,6 +55,8 @@ const DashboardWidget = z.object({
   // line_field is the line series of a bar_line combo.
   series_fields: z.array(z.string()).optional().default([]),
   line_field: z.string().optional().default(""),
+  // bar-only: draw horizontal bars (ranked lists with long labels).
+  horizontal: z.boolean().optional().default(false),
   // world_map-only: ISO 3166-1 alpha-2 or alpha-3 country code column,
   // and an optional column shown in the hover tooltip.
   region_field: z.string().optional().default(""),

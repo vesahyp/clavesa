@@ -7,9 +7,9 @@
  */
 
 import { useReadOnly } from "@/hooks/useReadOnly";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { KeyRound, LogIn, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { useChrome } from "@/components/PageChrome";
@@ -20,7 +20,9 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { RegistryList } from "@/pages/RegistryList";
 import {
   deleteCredential,
+  googleConnectStatus,
   registerCredential,
+  startGoogleConnect,
   useCredentials,
   type CredentialSpec,
 } from "@/lib/queries";
@@ -30,6 +32,7 @@ export function Credentials() {
   const list = useCredentials();
   const qc = useQueryClient();
   const [showForm, setShowForm] = useState(false);
+  const [showGoogle, setShowGoogle] = useState(false);
 
   // Free-text filter — case-insensitive over name, kind, secret backend,
   // header, and the secret reference.
@@ -50,17 +53,28 @@ export function Credentials() {
       () => ({
         breadcrumbs: [{ label: "Credentials", to: "/credentials" }],
         trailing: readOnly ? undefined : (
-          <Button
-            size="sm"
-            variant={showForm ? "secondary" : "default"}
-            onClick={() => setShowForm((v) => !v)}
-          >
-            <Plus className="mr-1 h-4 w-4" />
-            {showForm ? "Cancel" : "Register credential"}
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant={showGoogle ? "secondary" : "outline"}
+              onClick={() => setShowGoogle((v) => !v)}
+              data-testid="connect-google"
+            >
+              <LogIn className="mr-1 h-4 w-4" />
+              {showGoogle ? "Close" : "Connect Google"}
+            </Button>
+            <Button
+              size="sm"
+              variant={showForm ? "secondary" : "default"}
+              onClick={() => setShowForm((v) => !v)}
+            >
+              <Plus className="mr-1 h-4 w-4" />
+              {showForm ? "Cancel" : "Register credential"}
+            </Button>
+          </div>
         ),
       }),
-      [showForm, readOnly],
+      [showForm, showGoogle, readOnly],
     ),
   );
 
@@ -88,6 +102,14 @@ export function Credentials() {
             ).
           </p>
         </div>
+
+        {showGoogle && (
+          <ConnectGoogleForm
+            onConnected={() => {
+              void qc.invalidateQueries({ queryKey: ["credentials"] });
+            }}
+          />
+        )}
 
         {showForm && (
           <RegisterForm
@@ -119,6 +141,172 @@ export function Credentials() {
           )}
         />
     </div>
+  );
+}
+
+type ConnectState =
+  | { phase: "idle" }
+  | { phase: "pending"; authURL: string; state: string }
+  | { phase: "done"; credential: string }
+  | { phase: "error"; message: string };
+
+// ConnectGoogleForm is the UI twin of `clavesa credential connect-google`
+// (ADR-015): the server listens on http://127.0.0.1:53682/callback, the
+// consent page opens in a new tab, and this form polls how it ended.
+function ConnectGoogleForm({ onConnected }: { onConnected: () => void }) {
+  const [name, setName] = useState("gsc");
+  const [store, setStore] = useState<"file" | "aws">("file");
+  const [clientFile, setClientFile] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [clientSecretEnv, setClientSecretEnv] = useState("");
+  const [st, setSt] = useState<ConnectState>({ phase: "idle" });
+  const timer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timer.current !== null) window.clearInterval(timer.current);
+    };
+  }, []);
+
+  async function start() {
+    try {
+      const res = await startGoogleConnect({
+        name,
+        store,
+        client_file: clientFile.trim() || undefined,
+        client_id: clientId.trim() || undefined,
+        client_secret_env: clientSecretEnv.trim() || undefined,
+      });
+      setSt({ phase: "pending", authURL: res.auth_url, state: res.state });
+      window.open(res.auth_url, "_blank", "noopener");
+      if (timer.current !== null) window.clearInterval(timer.current);
+      timer.current = window.setInterval(async () => {
+        try {
+          const s = await googleConnectStatus(res.state);
+          if (s.status === "pending") return;
+          if (timer.current !== null) window.clearInterval(timer.current);
+          timer.current = null;
+          if (s.status === "done") {
+            setSt({ phase: "done", credential: s.credential });
+            onConnected();
+          } else {
+            setSt({ phase: "error", message: s.error });
+          }
+        } catch (e) {
+          if (timer.current !== null) window.clearInterval(timer.current);
+          timer.current = null;
+          setSt({ phase: "error", message: e instanceof Error ? e.message : String(e) });
+        }
+      }, 1500);
+    } catch (e) {
+      setSt({ phase: "error", message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  const busy = st.phase === "pending";
+  return (
+    <Card className="mb-6" data-testid="connect-google-form">
+      <CardContent className="space-y-3 p-6">
+        <p className="text-sm">
+          Connect a Google account for a Search Console source. The consent
+          page opens in a new tab; the refresh token is stored as a{" "}
+          <code className="font-mono text-xs">google-oauth</code> credential.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            placeholder="credential name (e.g. gsc)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            disabled={busy}
+            data-testid="connect-google-name-input"
+          />
+          <NativeSelect
+            aria-label="store"
+            value={store}
+            onChange={(e) => setStore(e.target.value as "file" | "aws")}
+            disabled={busy}
+            data-testid="connect-google-store-select"
+          >
+            <option value="file">file (.clavesa/credentials, local runs)</option>
+            <option value="aws">aws (Secrets Manager, cloud deploys)</option>
+          </NativeSelect>
+          <Input
+            placeholder="OAuth client JSON path (optional)"
+            value={clientFile}
+            onChange={(e) => setClientFile(e.target.value)}
+            disabled={busy}
+            className="font-mono text-xs sm:col-span-2"
+            data-testid="connect-google-client-file-input"
+          />
+          <Input
+            placeholder="client ID (optional)"
+            value={clientId}
+            onChange={(e) => setClientId(e.target.value)}
+            disabled={busy}
+            className="font-mono text-xs"
+          />
+          <Input
+            placeholder="env var with the client secret (optional)"
+            value={clientSecretEnv}
+            onChange={(e) => setClientSecretEnv(e.target.value)}
+            disabled={busy}
+            className="font-mono text-xs"
+          />
+        </div>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">
+            Without a client file or ID, the server uses{" "}
+            <code className="font-mono">CLAVESA_GOOGLE_CLIENT_ID</code> and{" "}
+            <code className="font-mono">CLAVESA_GOOGLE_CLIENT_SECRET</code>.
+          </p>
+          <Button
+            onClick={start}
+            disabled={busy || !name}
+            data-testid="connect-google-start"
+          >
+            {busy ? "Waiting for Google…" : "Connect"}
+          </Button>
+        </div>
+        {st.phase !== "idle" && (
+          <div
+            className="rounded-md border border-border p-3 text-sm"
+            data-testid="connect-google-status"
+            data-status={st.phase}
+          >
+            {st.phase === "pending" && (
+              <>
+                Waiting for the consent (up to 5 minutes). If no tab opened,{" "}
+                <a
+                  href={st.authURL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  open the consent page
+                </a>
+                .
+              </>
+            )}
+            {st.phase === "done" && (
+              <>
+                Connected <span className="font-mono">{st.credential}</span>.
+                Next, on the Sources page, register a Google Search Console
+                source with this credential, or{" "}
+                <code className="font-mono text-xs">
+                  clavesa source add &lt;name&gt; --kind search-console
+                  --site-url sc-domain:&lt;domain&gt; --credentials{" "}
+                  {st.credential}
+                </code>
+                .
+              </>
+            )}
+            {st.phase === "error" && (
+              <span className="text-destructive">Connect failed: {st.message}</span>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -257,6 +445,21 @@ function CredentialRow({
   const [busy, setBusy] = useState(false);
   const readOnly = useReadOnly();
 
+  // A secret in Secrets Manager stays in AWS: the toast names it and the
+  // command that deletes it, and stays until closed.
+  function deleted(leftSecretARN?: string) {
+    if (leftSecretARN) {
+      toast.success(`Deleted ${spec.name}`, {
+        description: `The secret ${leftSecretARN} stays in Secrets Manager. Delete it with: aws secretsmanager delete-secret --secret-id ${leftSecretARN}`,
+        duration: Infinity,
+        closeButton: true,
+      });
+    } else {
+      toast.success(`Deleted ${spec.name}`);
+    }
+    onDeleted();
+  }
+
   async function remove() {
     setBusy(true);
     try {
@@ -264,13 +467,11 @@ function CredentialRow({
       if (res?.usages?.length) {
         const usedBy = res.usages.map((u) => u.source_name).join(", ");
         if (window.confirm(`In use by sources: ${usedBy}\n\nDelete anyway?`)) {
-          await deleteCredential(spec.name, { force: true });
-          toast.success(`Deleted ${spec.name}`);
-          onDeleted();
+          const forced = await deleteCredential(spec.name, { force: true });
+          deleted(forced?.left_secret_arn);
         }
       } else {
-        toast.success(`Deleted ${spec.name}`);
-        onDeleted();
+        deleted(res?.left_secret_arn);
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -298,9 +499,11 @@ function CredentialRow({
             </div>
             <code className="break-all font-mono text-xs text-muted-foreground">
               {spec.kind === "databricks-oauth"
-                ? `client ${spec.client_id}`
-                : `${spec.header_name}${spec.value_prefix ? `: ${spec.value_prefix}…` : ""}`}{" "}
-              → {spec.secret}
+                ? `client ${spec.client_id} → `
+                : spec.kind === "google-oauth"
+                  ? "Google refresh token → "
+                  : `${spec.header_name}${spec.value_prefix ? `: ${spec.value_prefix}…` : ""} → `}
+              {spec.secret}
             </code>
           </div>
           {!readOnly && (

@@ -12,6 +12,24 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.5] — 2026-12-19
+
+### Added
+
+- **Google Search Console source** (`--kind search-console`). Clicks, impressions, click-through rate and average position per day, by query, page, country and device. The first run imports the 16 months the API keeps, later runs only the new final days. One table with a `grain` column (`site`, `page`, `country`, `device`, `query`): Google drops the rare queries it anonymizes from rows grouped by query, and also from rows that combine page with country or device, so the site, page, country and device grains each keep the complete totals and the query grain shows the hidden share. Each run replaces the days it read in an append output (Delta `replaceWhere` on `date`), so `pipeline run --force` re-imports from `start_from` without doubling rows. When Google's load quota runs out during a long first import, the run keeps the complete days and the next run continues. Recipe: `docs/cookbook/search-console.md`, with a chart dashboard; `make gsc-web-check` compares a few days with the Search Console web page.
+- **`google-oauth` credential and `clavesa credential connect-google <name>`**: one Google consent in the browser, the refresh token to a gitignored file or to Secrets Manager (`--store aws`). The Credentials page has the same Connect Google button.
+- `clavesa source add` is an alias of `clavesa source register`, and `clavesa credential add` of `clavesa credential register`.
+- `clavesa credential delete` (and the Credentials page) says when the credential's Secrets Manager secret stays in AWS, with the command that deletes it.
+- **Horizontal bars** on dashboards: `"horizontal": true` on a `bar` widget puts the labels on the y axis, for ranked lists with long labels such as top queries and top pages. The widget editor has the same checkbox.
+- `make dashboard-shots BASE_URL=… SLUG=…`: desktop and iPhone 16 screenshots of one dashboard, failing on an empty or failed widget or a console error.
+
+### Fixed
+
+- **`clavesa ui` refuses changes from other web pages.** A POST, PUT, PATCH or DELETE whose `Origin` is not the server's own page gets 403, so a page on another site can no longer change a workspace through the local server. Requests with no `Origin` (curl, scripts) still pass; `CLAVESA_UI_ALLOWED_ORIGINS` adds origins (`make dev` sets the Vite one).
+- **`clavesa ui` listens on 127.0.0.1 by default**, also for `CLAVESA_ADDR=:<port>`; it listened on every interface. Only an explicit host (`0.0.0.0:8080`, a LAN address) listens elsewhere. Every request must name an allowed `Host` (localhost, 127.0.0.1, ::1, the hosts of the allowed origins), so a DNS rebinding page is refused, reads included.
+- A source credential with an `env:` or `file:` secret can be attached in a workspace whose warehouse is local. It was refused at attach time because a transform with no `compute` counts as cloud. `pipeline deploy` and `clavesa deploy` still refuse it.
+- A `file:` secret with a workspace-relative path is found inside the runner container. The runner looked for it relative to the container's working directory.
+
 ## [v2.34.4] — 2026-12-19
 
 - **`flag_bots`: a session that loaded no page is `no page load`.** With `session=` and `event=`, a session with no `session_start`, no `pageview` and only `session_end`, `lcp`, `cls`, `view` or `displayed` (`NO_VISIT_EVENTS`) is a bot named `no page load`, from any IP. A Playwright check's unload beacons on kirja.tienoo.com and a tab closed the day after it was opened looked like that and counted as visitors. Any other event keeps the session a person, so an app resumed after its session timed out still counts. On the sites' data of 2026-12-19: clavesa.dev 1 session and no visitor-day, omatienoo 7 sessions and 4 visitor-days, kuuntele 1 session and 1 visitor-day; tennis-courts and podbay unchanged.

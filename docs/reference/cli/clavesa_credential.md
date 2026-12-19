@@ -8,8 +8,10 @@ A credential is a named entry recording how to authenticate an outbound
 request — never the secret material itself. Sources reference credentials
 by name via --credentials.
 
-Kinds: header (source fetches) and databricks-oauth (the Unity Catalog
-publish, see clavesa workspace connect databricks). Three secret backends:
+Kinds: header (source fetches), databricks-oauth (the Unity Catalog
+publish, see clavesa workspace connect databricks) and google-oauth (a
+search-console source, see clavesa credential connect-google). Three secret
+backends:
   arn:aws:secretsmanager:...   cloud-native, runtime fetch via Secrets Manager
   env:VAR_NAME                 local-only (rejected for cloud deploys)
   file:<workspace-rel>         local-only, gitignored under .clavesa/credentials/*.secret
@@ -37,6 +39,7 @@ clavesa credential
 
 ## Subcommands
 
+- [clavesa credential connect-google](clavesa_credential_connect-google.md) — Connect a Google account for Search Console (browser consent)
 - [clavesa credential delete](clavesa_credential_delete.md) — Delete a registered credential
 - [clavesa credential list](clavesa_credential_list.md) — List registered credentials
 - [clavesa credential register](clavesa_credential_register.md) — Register a new credential

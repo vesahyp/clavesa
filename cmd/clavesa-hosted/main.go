@@ -13,6 +13,10 @@
 //	EVENT_BUS_ARN       the clavesa-ui bus
 //	PUBLISHER_ROLE_ARN  the role local workspaces publish through
 //	WORK_ROOT           where tree copies are synced (default /tmp/ws)
+//	GOOGLE_CONNECT_PARAMETER  SSM name of the Google connect's OAuth
+//	                    client (ADR-044); empty: no connect, its routes 404
+//	UI_DOMAIN           the hosted UI's host name: the connect's Origin
+//	                    and redirect URI
 package main
 
 import (
@@ -23,6 +27,8 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
 	"github.com/vesahyp/clavesa/internal/hosted"
 	"github.com/vesahyp/clavesa/internal/service"
@@ -62,5 +68,17 @@ func main() {
 	// Per-workspace viewers (ADR-035): the Lambda always checks groups.
 	srv.RequireViewer = true
 	srv.Stats = store
+	// The Google connect (ADR-044): only when hosted/infra found the
+	// OAuth client's parameter and set GOOGLE_CONNECT_PARAMETER.
+	if p := os.Getenv("GOOGLE_CONNECT_PARAMETER"); p != "" {
+		srv.Connect = &hosted.GoogleConnect{
+			Objects:   store.Client,
+			Bucket:    wk.DataBucket,
+			Secrets:   secretsmanager.NewFromConfig(cfg),
+			Params:    ssm.NewFromConfig(cfg),
+			Parameter: p,
+			UIDomain:  os.Getenv("UI_DOMAIN"),
+		}
+	}
 	lambda.StartWithOptions(srv.Invoke, lambda.WithContext(ctx))
 }

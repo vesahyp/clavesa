@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -205,10 +206,29 @@ func TestValidateDashboard(t *testing.T) {
 		t.Fatalf("world_map widget rejected: %v", err)
 	}
 
+	// horizontal is valid on bar and survives a JSON round trip.
+	withHBar := ok
+	withHBar.Widgets = []DashboardWidget{{
+		ID: "b1", Type: "bar", Dataset: "rev", Horizontal: true,
+		Layout: DashboardWidgetLayout{W: 6, H: 4},
+	}}
+	if err := validateDashboard(withHBar); err != nil {
+		t.Fatalf("horizontal bar rejected: %v", err)
+	}
+	raw, err := json.Marshal(withHBar.Widgets[0])
+	if err != nil || !strings.Contains(string(raw), `"horizontal":true`) {
+		t.Fatalf("horizontal not serialised: %s %v", raw, err)
+	}
+	var back DashboardWidget
+	if err := json.Unmarshal(raw, &back); err != nil || !back.Horizontal {
+		t.Fatalf("horizontal lost in round trip: %+v %v", back, err)
+	}
+
 	cases := []struct {
 		name   string
 		mutate func(*Dashboard)
 	}{
+		{"horizontal on table", func(d *Dashboard) { d.Widgets[0].Horizontal = true }},
 		{"bad slug", func(d *Dashboard) { d.Slug = "Bad Slug" }},
 		{"duplicate dataset", func(d *Dashboard) {
 			d.Datasets = append(d.Datasets, DashboardDataset{Name: "rev", Dir: "demo", SQL: "SELECT 2"})

@@ -19,6 +19,12 @@ an account.
 the controls that change state. It also refuses the two read POSTs
 (the SQL query editor and dashboard widget queries).
 
+The server listens on 127.0.0.1:8080. CLAVESA_ADDR changes it: ":8765"
+is 127.0.0.1:8765; only an explicit host ("0.0.0.0:8080", a LAN IP)
+listens on another interface. The server answers only to the Host names
+localhost, 127.0.0.1, [::1], the hosts of CLAVESA_UI_ALLOWED_ORIGINS and
+an explicit listen host, and takes changes only from its own page.
+
 CLAVESA_ATHENA_OUTPUT=s3://<bucket>/<prefix>/ sends the results of every
 Athena query the UI runs to that prefix in place of
 s3://<pipeline bucket>/athena-results/. Use it when your role may read

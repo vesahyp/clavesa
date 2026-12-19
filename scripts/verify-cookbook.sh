@@ -77,7 +77,7 @@ BIN="${CLAVESA_BIN:-$REPO_ROOT/bin/clavesa}"
 # QueryQuery.StrictMissing (set on the interactive ad-hoc seam service.Query
 # and on RenderDashboard's widget queries); both recipes are back in the
 # default and green.
-RECIPES="${CLAVESA_COOKBOOK_RECIPES:-multi-stage merge-cdf query-your-data debugging-runs notebooks python-transform http-changing-source dashboards runner-deps s3-bulk-ingest cloudfront-web-analytics backfill move-a-databricks-job}"
+RECIPES="${CLAVESA_COOKBOOK_RECIPES:-multi-stage merge-cdf query-your-data debugging-runs notebooks python-transform http-changing-source dashboards runner-deps s3-bulk-ingest cloudfront-web-analytics backfill move-a-databricks-job search-console}"
 
 # All recipes share ONE workspace named `cookbook` — this is the cookbook's
 # own design (one workspace, one taxi dataset, recipes building on each
@@ -105,6 +105,7 @@ FAILURES=0
 SUCCESS=0
 WORK=""
 MOTO_PID=""
+FAKE_GOOGLE_PID=""   # scripts/fake-google.py for the search-console recipe
 CURRENT_RECIPE="(setup)"
 WS=""                # abs path of the shared cookbook workspace (set in main)
 WS_INITED=0          # workspace init done once per invocation
@@ -140,6 +141,11 @@ cleanup() {
   fi
   if command -v playwright-cli >/dev/null 2>&1; then
     playwright-cli "-s=$PW_SESSION" close >/dev/null 2>&1 || true
+  fi
+  # fake Google (search-console recipe).
+  if [[ -n "$FAKE_GOOGLE_PID" ]] && kill -0 "$FAKE_GOOGLE_PID" 2>/dev/null; then
+    kill "$FAKE_GOOGLE_PID" 2>/dev/null || true
+    wait "$FAKE_GOOGLE_PID" 2>/dev/null || true
   fi
   # moto server.
   if [[ -n "$MOTO_PID" ]] && kill -0 "$MOTO_PID" 2>/dev/null; then
@@ -1944,6 +1950,137 @@ PY
   assert_count "SELECT count(*) FROM main__sales.orders_clean" 7 "orders_clean rows after 2026-11-12"
 }
 
+# ---------------------------------------------------------------------------
+# Recipe: search-console.md
+# ---------------------------------------------------------------------------
+# Walks the recipe against scripts/fake-google.py (CLAVESA_GOOGLE_ENDPOINT):
+# a google-oauth credential, the search-console source, one append transform,
+# exact row counts per grain and the site totals from the fake's header,
+# a second run that adds nothing (watermark), then the dashboard template:
+# every widget's dataset query returns rows. The fake has no consent page,
+# so the credential is registered with a secret file instead of
+# `credential connect-google`.
+recipe_search_console() {
+  CURRENT_RECIPE="search-console"
+  ensure_workspace
+
+  banner "recipe search-console: start the fake Google"
+  local fake_out="$WORK/fake-google.out" gport=""
+  python3 -I "$REPO_ROOT/scripts/fake-google.py" 0 >"$fake_out" 2>"$WORK/fake-google.err" &
+  FAKE_GOOGLE_PID=$!
+  local i
+  for i in $(seq 1 20); do
+    gport="$(head -1 "$fake_out" 2>/dev/null || true)"
+    [[ -n "$gport" ]] && break
+    kill -0 "$FAKE_GOOGLE_PID" 2>/dev/null || die "fake-google exited early: $(cat "$WORK/fake-google.err")"
+    sleep 0.5
+  done
+  [[ -n "$gport" ]] || die "fake-google did not print its port"
+  # The runner container reaches the host through host.docker.internal; the
+  # CLI forwards the variable into the container.
+  export CLAVESA_GOOGLE_ENDPOINT="http://host.docker.internal:$gport"
+  pass "fake Google on 0.0.0.0:$gport"
+
+  banner "recipe search-console: credential, source, pipeline"
+  mkdir -p "$WS/.clavesa/credentials"
+  printf '%s' '{"client_id":"fake-client","client_secret":"fake-secret","refresh_token":"fake-refresh"}' \
+    >"$WS/.clavesa/credentials/gsc.secret"
+  clv credential register gsc --kind google-oauth --secret file:.clavesa/credentials/gsc.secret \
+    || die "credential register gsc failed"
+  clv source add search --kind search-console --site-url sc-domain:example.com --credentials gsc \
+    || die "source add search failed"
+  clv pipeline create search || die "pipeline create search failed"
+  clv node add search --type transform --name search_console || die "node add search_console failed"
+  clv source attach search search --to search_console --as gsc || die "source attach failed"
+  clv node edit search search_console --set "sql=SELECT * FROM gsc" || die "node edit sql failed"
+  clv node edit search search_console --output-mode append || die "node edit output-mode failed"
+  grep -rq 'sources.search' "$WS/search" --include='*.tf' 2>/dev/null \
+    && pass "transform input is sources.search" \
+    || fail "pipeline file does not reference sources.search"
+
+  run_pipeline search
+
+  banner "recipe search-console: assert rows per grain and the fake's totals"
+  local T="clavesa_cookbook__search.search_console"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'site'" 10 "site rows"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'page'" 30 "page rows"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'country'" 20 "country rows"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'device'" 20 "device rows"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'query'" 360 "query rows"
+  assert_count "SELECT count(*) FROM $T" 440 "total rows"
+  local g
+  for g in site page country device; do
+    assert_count "SELECT sum(clicks) FROM $T WHERE grain = '$g'" 600 "$g clicks (complete)"
+    assert_count "SELECT sum(impressions) FROM $T WHERE grain = '$g'" 6600 "$g impressions"
+  done
+  assert_count "SELECT sum(clicks) FROM $T WHERE grain = 'query'" 360 "query clicks (anonymized queries missing)"
+  assert_count "SELECT sum(impressions) FROM $T WHERE grain = 'query'" 3600 "query impressions"
+  # Per day, the complete grains agree with the site grain, and the query
+  # grain is lower (the old page request, page with country and device,
+  # gives the query-level 36 per day on the fake, as on real Google).
+  assert_count "SELECT count(*) FROM (SELECT date, sum(CASE WHEN grain = 'site' THEN clicks END) AS s, sum(CASE WHEN grain = 'page' THEN clicks END) AS p, sum(CASE WHEN grain = 'country' THEN clicks END) AS c, sum(CASE WHEN grain = 'device' THEN clicks END) AS d, sum(CASE WHEN grain = 'query' THEN clicks END) AS q FROM $T GROUP BY date) t WHERE NOT (s = 60 AND p = s AND c = s AND d = s AND q = 36)" 0 "days where site = page = country = device = 60 and query = 36 fails"
+  assert_count "SELECT count(DISTINCT date) FROM $T WHERE grain = 'site'" 10 "distinct days"
+  assert_count "SELECT count(DISTINCT query) FROM $T WHERE grain = 'query'" 3 "distinct queries"
+  assert_count "SELECT count(DISTINCT page) FROM $T WHERE grain = 'page'" 3 "distinct pages"
+  assert_count "SELECT count(DISTINCT country) FROM $T WHERE grain = 'country'" 2 "distinct countries"
+  assert_count "SELECT count(DISTINCT device) FROM $T WHERE grain = 'device'" 2 "distinct devices"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'site' AND (clicks <> 60 OR impressions <> 660)" 0 "site days off 60 clicks / 660 impressions"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'site' AND (query IS NOT NULL OR page IS NOT NULL OR country IS NOT NULL OR device IS NOT NULL)" 0 "site rows with a dimension"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'page' AND (page IS NULL OR query IS NOT NULL OR country IS NOT NULL OR device IS NOT NULL)" 0 "page rows with other than page"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'country' AND (country IS NULL OR query IS NOT NULL OR page IS NOT NULL OR device IS NOT NULL)" 0 "country rows with other than country"
+  assert_count "SELECT count(*) FROM $T WHERE grain = 'device' AND (device IS NULL OR query IS NOT NULL OR page IS NOT NULL OR country IS NOT NULL)" 0 "device rows with other than device"
+  local hidden
+  hidden="$(query_scalar "SELECT round(1 - sum(CASE WHEN grain = 'query' THEN clicks ELSE 0 END) * 1.0 / sum(CASE WHEN grain = 'site' THEN clicks ELSE 0 END), 4) FROM $T")"
+  if [[ "$hidden" == "0.4" || "$hidden" == "0.4000" ]]; then
+    pass "hidden share = $hidden"
+  else
+    fail "hidden share: expected 0.4, got '${hidden:-<none>}'"
+  fi
+
+  banner "recipe search-console: second run adds no rows (watermark)"
+  run_pipeline search
+  assert_count "SELECT count(*) FROM $T" 440 "total rows after the second run"
+
+  banner "recipe search-console: a forced run replaces the days it re-reads"
+  if clv pipeline run search --force >"$WORK/run-search-force.log" 2>&1; then
+    pass "pipeline run search --force ok"
+  else
+    tail -40 "$WORK/run-search-force.log" >&2 || true
+    die "pipeline run search --force FAILED — see $WORK/run-search-force.log"
+  fi
+  if grep -q "may write duplicates" "$WORK/run-search-force.log"; then
+    fail "the forced run warns about duplicates, but a Search Console input replaces its days"
+  else
+    pass "no duplicate warning for a Search Console node"
+  fi
+  assert_count "SELECT count(*) FROM $T" 440 "total rows after the forced run (not doubled)"
+  assert_count "SELECT sum(clicks) FROM $T WHERE grain = 'site'" 600 "site clicks after the forced run"
+
+  banner "recipe search-console: dashboard template, every widget returns rows"
+  cp "$REPO_ROOT/docs/cookbook/search-console/dashboard.json" "$WORK/search-console.json"
+  clv dashboards apply "$WORK/search-console.json" >"$WORK/gsc-apply.log" 2>&1 \
+    || { cat "$WORK/gsc-apply.log" >&2; die "dashboards apply search-console failed"; }
+  if grep -q "7 dataset" "$WORK/gsc-apply.log" && grep -q "7 widget" "$WORK/gsc-apply.log"; then
+    pass "dashboards apply: 7 datasets / 7 widgets"
+  else
+    fail "dashboards apply output unexpected: $(cat "$WORK/gsc-apply.log")"
+  fi
+  if clv dashboards render search-console --json >"$WORK/gsc-render.json" 2>"$WORK/gsc-render.err"; then
+    pass "dashboards render exits 0"
+  else
+    fail "dashboards render exited non-zero: $(head -c 400 "$WORK/gsc-render.err")"
+  fi
+  local w n
+  for w in clicks-impressions position hidden-share top-queries top-pages clicks-country clicks-device; do
+    n="$(jq -r --arg w "$w" '[.widgets[] | select(.widget_id == $w and ((.error // "") == ""))][0].rows | length' "$WORK/gsc-render.json" 2>/dev/null || echo 0)"
+    if [[ "$n" =~ ^[0-9]+$ && "$n" -gt 0 ]]; then
+      pass "widget $w returns $n rows"
+    else
+      fail "widget $w returned no rows or an error ($(jq -c --arg w "$w" '.widgets[] | select(.widget_id == $w) | {error, n: (.rows | length)}' "$WORK/gsc-render.json" 2>/dev/null))"
+    fi
+  done
+}
+
 _total_recipes=$(wc -w <<<"$RECIPES" | tr -d ' ')
 _recipe_i=0
 for r in $RECIPES; do
@@ -1965,6 +2102,7 @@ for r in $RECIPES; do
     runner-deps)        recipe_runner_deps ;;
     backfill)           recipe_backfill ;;
     move-a-databricks-job) recipe_move_databricks_job ;;
+    search-console)     recipe_search_console ;;
     *) die "unknown recipe: $r" ;;
   esac
 done

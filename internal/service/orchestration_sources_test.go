@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vesahyp/clavesa/internal/workspace"
 )
 
 // pipelineWithAttachedSource stamps a workspace + pipeline + attached
@@ -80,9 +82,14 @@ func TestSyncOrchestrationEmitsCredentialDescriptor(t *testing.T) {
 
 func TestSyncOrchestrationRejectsLocalBackendOnCloudCompute(t *testing.T) {
 	t.Parallel()
-	// Default compute is lambda (cloud) — env: backend should fail at
-	// emit time rather than blow up at runtime in Lambda.
+	// Default compute is lambda (cloud). In a cloud-warehouse workspace an
+	// env: backend fails at emit time rather than at runtime in Lambda. (A
+	// local-warehouse workspace attaches it and refuses only on deploy:
+	// TestSyncOrchestrationSearchConsoleFileSecret.)
 	ws, dir := pipelineForAttachTest(t)
+	if err := workspace.WriteWarehouse(ws, workspace.WarehouseCloud); err != nil {
+		t.Fatal(err)
+	}
 	svc := New(ws)
 	if _, err := svc.AddCredential(CredentialSpec{
 		Name: "stripe", Kind: "header",

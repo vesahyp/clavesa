@@ -16,7 +16,9 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": "http://localhost:8080",
+      // clavesa ui listens on 127.0.0.1 only; dial it there, not at
+      // localhost, which may resolve to ::1 first.
+      "/api": "http://127.0.0.1:8080",
     },
   },
 });

@@ -53,6 +53,7 @@ Examples:
 func newSourceRegisterCmd() *cobra.Command {
 	var from, kind, bucket, prefix, format, table string
 	var stream, region, startingPosition, endpoint string
+	var siteURL, searchType string
 	var attach, attachTo, attachAs, creds string
 	var partitions []string
 	var startFrom string
@@ -61,8 +62,9 @@ func newSourceRegisterCmd() *cobra.Command {
 	var readOptions map[string]string
 
 	cmd := &cobra.Command{
-		Use:   "register <name>",
-		Short: "Register a new source in the workspace registry",
+		Use:     "register <name>",
+		Aliases: []string{"add"},
+		Short:   "Register a new source in the workspace registry",
 		Long: `Register a source under the workspace's registry.
 
 Two shorthands cover the common cases — pass --from with the URL form:
@@ -86,6 +88,13 @@ output:
 
   clavesa source register events --from kinesis://my-stream
   clavesa source register events --kind kinesis --stream my-stream --region eu-west-1 --starting-position LATEST
+
+Google Search Console takes --kind search-console, the property in
+--site-url (sc-domain:<domain> or a URL prefix) and a google-oauth
+credential (clavesa credential connect-google). The first run imports the
+16 months the API keeps unless --start-from gives a date (YYYY-MM-DD):
+
+  clavesa source add search --kind search-console --site-url sc-domain:example.com --credentials gsc
 
 --format is inferred from the trailing filename when omitted. Pass
 --attach <pipeline-dir> --to <transform> [--as <alias>] to attach the
@@ -121,6 +130,11 @@ Local runs fall back to listing (no queue), with identical results.`,
 				Region:                    region,
 				StartingPosition:          startingPosition,
 				Endpoint:                  endpoint,
+				SiteURL:                   siteURL,
+				SearchType:                searchType,
+			}
+			if siteURL != "" && spec.Kind == "" {
+				spec.Kind = sources.KindSearchConsole
 			}
 			if from != "" {
 				if strings.HasPrefix(from, sources.UCScheme) {
@@ -166,8 +180,14 @@ Local runs fall back to listing (no queue), with identical results.`,
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Registered source %s (%s, %s)\n", stored.Name, stored.Kind, stored.Format)
+			if stored.Kind == sources.KindSearchConsole {
+				fmt.Printf("Registered source %s (%s)\n", stored.Name, stored.Kind)
+			} else {
+				fmt.Printf("Registered source %s (%s, %s)\n", stored.Name, stored.Kind, stored.Format)
+			}
 			switch stored.Kind {
+			case sources.KindSearchConsole:
+				printSearchConsoleLines(stored)
 			case sources.KindKinesis:
 				fmt.Printf("  stream: %s\n", stored.Stream)
 			case "http":
@@ -196,12 +216,14 @@ Local runs fall back to listing (no queue), with identical results.`,
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "URL shorthand: https://… for kind=http, s3://… for kind=s3, uc://catalog.schema.table for kind=unity-catalog, kinesis://<stream> for kind=kinesis")
-	cmd.Flags().StringVar(&kind, "kind", "", "source kind (http, s3, unity-catalog, kinesis); inferred from --from when omitted")
+	cmd.Flags().StringVar(&kind, "kind", "", "source kind (http, s3, unity-catalog, kinesis, search-console); inferred from --from when omitted")
 	cmd.Flags().StringVar(&stream, "stream", "", "Kinesis data stream name (kind=kinesis)")
 	cmd.Flags().StringVar(&region, "region", "", "Kinesis stream region (kind=kinesis); default is the deploy region")
 	cmd.Flags().StringVar(&startingPosition, "starting-position", "", "kind=kinesis: TRIM_HORIZON (default, oldest record) or LATEST")
 	cmd.Flags().StringVar(&endpoint, "endpoint", "", "kind=kinesis: endpoint URL override (LocalStack)")
 	cmd.Flags().StringVar(&table, "table", "", "Unity Catalog table <catalog>.<schema>.<table> (kind=unity-catalog; needs clavesa workspace connect databricks)")
+	cmd.Flags().StringVar(&siteURL, "site-url", "", "kind=search-console: the Search Console property, sc-domain:<domain> or an http(s):// URL prefix")
+	cmd.Flags().StringVar(&searchType, "search-type", "", "kind=search-console: web (default), image, video, news or discover")
 	cmd.Flags().StringVar(&bucket, "bucket", "", "S3 bucket name (kind=s3)")
 	cmd.Flags().StringVar(&prefix, "prefix", "", "S3 key prefix (kind=s3); auto-suffixed with /")
 	cmd.Flags().StringVar(&format, "format", "", "data format (parquet, csv, json, tsv); inferred from filename if omitted")
@@ -210,7 +232,7 @@ Local runs fall back to listing (no queue), with identical results.`,
 	cmd.Flags().StringVar(&attachAs, "as", "", "input alias (default: source name) when --attach is set")
 	cmd.Flags().StringVar(&creds, "credentials", "", "name of a registered credential (slice 2: header auth)")
 	cmd.Flags().StringSliceVar(&partitions, "partitions", nil, "kind=s3: comma-separated Hive partition keys (e.g. year,month,day) for partition-column recovery")
-	cmd.Flags().StringVar(&startFrom, "start-from", "", `kind=s3 with --partitions: first-run seed before queue-drain takes over ("all" | "now" | "<cursor>")`)
+	cmd.Flags().StringVar(&startFrom, "start-from", "", `kind=s3 with --partitions: first-run seed before queue-drain takes over ("all" | "now" | "<cursor>"); kind=search-console: "all" (default, 16 months) or a date YYYY-MM-DD`)
 	cmd.Flags().BoolVar(&manageNotifications, "manage-notifications", false, "kind=s3: have terraform manage the bucket's EventBridge notification config (authoritative — replaces existing notification config). Default off; only enable when clavesa owns the source bucket")
 	cmd.Flags().BoolVar(&noTrigger, "no-trigger", false, "kind=s3: new files do not start runs; the pipeline runs on its schedule and drains the queue then")
 	cmd.Flags().StringToStringVar(&readOptions, "read-option", nil, "repeatable Spark read option for delimited text (format=tsv/csv): delimiter, comment, header, columns (e.g. --read-option delimiter=$'\\t' --read-option header=false)")
@@ -233,6 +255,7 @@ func nonEmptyStrings(in []string) []string {
 func newSourceEditCmd() *cobra.Command {
 	var from, kind, bucket, prefix, format, creds, table string
 	var stream, region, startingPosition, endpoint string
+	var siteURL, searchType string
 	var partitions []string
 	var startFrom string
 	var manageNotifications bool
@@ -276,6 +299,7 @@ the next run automatically.`,
 				// --kind/--bucket/--prefix/--format below still wins.
 				spec.URL, spec.Bucket, spec.Prefix, spec.Format, spec.Table = "", "", "", "", ""
 				spec.Stream, spec.Region, spec.StartingPosition, spec.Endpoint = "", "", "", ""
+				spec.SiteURL, spec.SearchType = "", ""
 				if strings.HasPrefix(from, sources.KinesisScheme) {
 					spec.Kind, spec.URL = sources.KindKinesis, from
 					spec.Partitions = nil
@@ -312,6 +336,14 @@ the next run automatically.`,
 			}
 			if changed("stream") {
 				spec.Stream = stream
+				touched = true
+			}
+			if changed("site-url") {
+				spec.SiteURL = siteURL
+				touched = true
+			}
+			if changed("search-type") {
+				spec.SearchType = searchType
 				touched = true
 			}
 			if changed("region") {
@@ -380,13 +412,17 @@ the next run automatically.`,
 				fmt.Printf("  table:  %s\n", stored.Table)
 			case sources.KindKinesis:
 				fmt.Printf("  stream: %s\n", stored.Stream)
+			case sources.KindSearchConsole:
+				printSearchConsoleLines(stored)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "URL shorthand: https://… for kind=http, s3://… for kind=s3, uc://catalog.schema.table for kind=unity-catalog, kinesis://<stream> for kind=kinesis")
-	cmd.Flags().StringVar(&kind, "kind", "", "source kind (http, s3, unity-catalog, kinesis)")
+	cmd.Flags().StringVar(&kind, "kind", "", "source kind (http, s3, unity-catalog, kinesis, search-console)")
 	cmd.Flags().StringVar(&table, "table", "", "Unity Catalog table <catalog>.<schema>.<table> (kind=unity-catalog)")
+	cmd.Flags().StringVar(&siteURL, "site-url", "", "kind=search-console: the Search Console property")
+	cmd.Flags().StringVar(&searchType, "search-type", "", "kind=search-console: web, image, video, news or discover")
 	cmd.Flags().StringVar(&stream, "stream", "", "Kinesis data stream name (kind=kinesis)")
 	cmd.Flags().StringVar(&region, "region", "", `Kinesis stream region (kind=kinesis); pass "" for the deploy region`)
 	cmd.Flags().StringVar(&startingPosition, "starting-position", "", `kind=kinesis: TRIM_HORIZON or LATEST; pass "" for the default`)
@@ -438,6 +474,9 @@ func newSourceListCmd() *cobra.Command {
 				if s.Kind == sources.KindKinesis {
 					location = sources.KinesisScheme + s.Stream
 				}
+				if s.Kind == sources.KindSearchConsole {
+					location = s.SiteURL + " (" + s.SearchType + ")"
+				}
 				rows[i] = []string{s.Name, s.Kind, s.Format, s.Credentials, location}
 			}
 			printTable(os.Stdout, []string{"NAME", "KIND", "FORMAT", "CREDENTIAL", "LOCATION"}, rows)
@@ -471,8 +510,18 @@ func newSourceShowCmd() *cobra.Command {
 			}
 			fmt.Printf("Name:    %s\n", spec.Name)
 			fmt.Printf("Kind:    %s\n", spec.Kind)
-			fmt.Printf("Format:  %s\n", spec.Format)
+			if spec.Kind != sources.KindSearchConsole {
+				fmt.Printf("Format:  %s\n", spec.Format)
+			}
 			switch spec.Kind {
+			case sources.KindSearchConsole:
+				startFrom := spec.StartFrom
+				if startFrom == "" {
+					startFrom = "all"
+				}
+				fmt.Printf("Site:    %s\n", spec.SiteURL)
+				fmt.Printf("Type:    %s\n", spec.SearchType)
+				fmt.Printf("Start:   %s\n", startFrom)
 			case "http":
 				fmt.Printf("URL:     %s\n", spec.URL)
 			case "s3":
@@ -610,6 +659,21 @@ type sourceJSON struct {
 	Region                    string   `json:"region,omitempty"`
 	StartingPosition          string   `json:"starting_position,omitempty"`
 	Endpoint                  string   `json:"endpoint,omitempty"`
+	SiteURL                   string   `json:"site_url,omitempty"`
+	SearchType                string   `json:"search_type,omitempty"`
+}
+
+// printSearchConsoleLines prints the register/edit summary of a
+// search-console source.
+func printSearchConsoleLines(s service.SourceSpec) {
+	startFrom := s.StartFrom
+	if startFrom == "" {
+		startFrom = "all"
+	}
+	fmt.Printf("  site:   %s\n", s.SiteURL)
+	fmt.Printf("  type:   %s\n", s.SearchType)
+	fmt.Printf("  start:  %s\n", startFrom)
+	fmt.Printf("  credential: %s\n", s.Credentials)
 }
 
 func sourceJSONOne(s service.SourceSpec) sourceJSON {
@@ -623,6 +687,7 @@ func sourceJSONOne(s service.SourceSpec) sourceJSON {
 		Table:                     s.Table,
 		Stream:                    s.Stream, Region: s.Region,
 		StartingPosition: s.StartingPosition, Endpoint: s.Endpoint,
+		SiteURL: s.SiteURL, SearchType: s.SearchType,
 	}
 }
 

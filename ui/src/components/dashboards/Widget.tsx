@@ -379,6 +379,9 @@ function BarBody({ widget, data, sql }: WidgetBodyProps) {
   const xIdx = pickColumn(data, widget.x_field, 0);
   const yIdx = pickColumn(data, widget.y_field, 1);
   if (xIdx < 0 || yIdx < 0) return <NoFieldsHint />;
+  if (widget.horizontal) {
+    return <HorizontalBarBody widget={widget} data={data} sql={sql} xIdx={xIdx} yIdx={yIdx} />;
+  }
 
   const yName = seriesLabel(data.columns[yIdx]?.name ?? "", sql, widget.title);
   const xf = xFormat(data.rows.map((row) => row[xIdx]));
@@ -409,6 +412,82 @@ function BarBody({ widget, data, sql }: WidgetBodyProps) {
         />
       </BarChart>
     </ChartFrame>
+  );
+}
+
+// Horizontal bars: ranked lists with long labels. Category labels sit on
+// the y axis in up to 40% of the card width, cut with an ellipsis past
+// that; the tooltip shows the full text. Rows keep dataset order.
+const LABEL_CHAR_PX = 6; // about one 11px tick character
+
+function HorizontalBarBody({
+  widget,
+  data,
+  sql,
+  xIdx,
+  yIdx,
+}: WidgetBodyProps & { xIdx: number; yIdx: number }) {
+  const motion = useChartMotion(data);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [boxW, setBoxW] = useState(0);
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    setBoxW(el.clientWidth);
+    const ro = new ResizeObserver(() => setBoxW(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const yName = seriesLabel(data.columns[yIdx]?.name ?? "", sql, widget.title);
+  const xf = xFormat(data.rows.map((row) => row[xIdx]));
+  const bars = data.rows.map((row) => ({
+    x: row[xIdx],
+    y: Number(row[yIdx]),
+  }));
+  const maxLabel = Math.max(0, ...bars.map((b) => xf.tick(b.x).length));
+  const labelW = Math.max(
+    40,
+    Math.min(Math.round(boxW * 0.4), maxLabel * LABEL_CHAR_PX + 8),
+  );
+  const maxChars = Math.max(4, Math.floor((labelW - 8) / LABEL_CHAR_PX));
+  const clip = (v: unknown) => {
+    const t = xf.tick(v);
+    return t.length > maxChars ? `${t.slice(0, maxChars - 1)}…` : t;
+  };
+  return (
+    <div ref={boxRef} className="flex min-h-0 flex-1 flex-col" data-testid="widget-horizontal-bars">
+      <ChartFrame pointCount={bars.length} seriesTotal={1} seriesVisible={1}>
+        <BarChart
+          data={bars}
+          layout="vertical"
+          margin={{ top: 4, right: 24, left: 0, bottom: 0 }}
+        >
+          <CartesianGrid {...gridProps} vertical horizontal={false} />
+          <XAxis type="number" {...xAxisStyle} tickFormatter={compactNumber} />
+          <YAxis
+            type="category"
+            dataKey="x"
+            {...yAxisStyle}
+            width={labelW}
+            interval={0}
+            tickFormatter={clip}
+          />
+          <Tooltip
+            cursor={{ fill: CURSOR_FILL }}
+            content={(p) => <ChartTooltip {...p} format={formatNumber} labelFormat={xf.heading} />}
+          />
+          <Bar
+            dataKey="y"
+            name={yName}
+            fill={SERIES_PALETTE[0]}
+            radius={[0, 4, 4, 0]}
+            maxBarSize={20}
+            {...motion.bar}
+          />
+        </BarChart>
+      </ChartFrame>
+    </div>
   );
 }
 

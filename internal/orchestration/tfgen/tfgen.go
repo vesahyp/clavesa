@@ -124,6 +124,12 @@ type Pipeline struct {
 	// in the runner role's KinesisRead statement.
 	KinesisStreams []KinesisStream
 
+	// SourceSecretARNs are the Secrets Manager ARNs of the credentials the
+	// pipeline's search-console sources use (a google-oauth refresh
+	// token). Each gets secretsmanager:GetSecretValue in the runner role's
+	// SourceSecrets statement. Empty emits nothing.
+	SourceSecretARNs []string
+
 	// UpstreamSchemas is the list of DISTINCT sanitized schema identifiers
 	// this pipeline reads cross-pipeline via `external_inputs` (GH #4). Each
 	// schema gets one pair of aws_lakeformation_permissions in the consumer's
@@ -872,6 +878,16 @@ func emitPipelineLambda(b *strings.Builder, p Pipeline) {
 	if len(p.TriggerQueueExprs) > 0 {
 		queueListExpr := "[" + strings.Join(p.TriggerQueueExprs, ", ") + "]"
 		fmt.Fprintf(b, "      { Sid = \"SQSDrain\", Effect = \"Allow\", Action = [\"sqs:ReceiveMessage\", \"sqs:DeleteMessage\", \"sqs:GetQueueAttributes\"], Resource = %s },\n", queueListExpr)
+	}
+
+	// Source credentials in Secrets Manager (search-console sources): the
+	// runner reads exactly these secrets, nothing wider.
+	if len(p.SourceSecretARNs) > 0 {
+		fmt.Fprintf(b, "      { Sid = \"SourceSecrets\", Effect = \"Allow\", Action = [\"secretsmanager:GetSecretValue\"], Resource = [\n")
+		for _, arn := range p.SourceSecretARNs {
+			fmt.Fprintf(b, "          %q,\n", arn)
+		}
+		fmt.Fprintf(b, "      ]},\n")
 	}
 
 	// ADR-027: the runner reads the Databricks service principal's OAuth

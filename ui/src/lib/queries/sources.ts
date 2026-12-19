@@ -31,6 +31,8 @@ const SourceSpec = z.object({
   region: z.string().optional().default(""),
   starting_position: z.string().optional().default(""),
   endpoint: z.string().optional().default(""),
+  site_url: z.string().optional().default(""),
+  search_type: z.string().optional().default(""),
 });
 export type SourceSpec = z.infer<typeof SourceSpec>;
 
@@ -80,11 +82,58 @@ export async function registerCredential(spec: {
   });
 }
 
-/** DELETE /api/credentials/{name}. */
+const GoogleConnectStart = z.object({
+  auth_url: z.string(),
+  state: z.string(),
+});
+export type GoogleConnectStart = z.infer<typeof GoogleConnectStart>;
+
+const GoogleConnectStatus = z.object({
+  status: z.enum(["pending", "done", "error"]),
+  credential: z.string().optional().default(""),
+  error: z.string().optional().default(""),
+});
+export type GoogleConnectStatus = z.infer<typeof GoogleConnectStatus>;
+
+/**
+ * POST /api/credentials/google/start — start a Google connect. The server
+ * listens on http://127.0.0.1:53682/callback (the redirect the OAuth
+ * client registers) until the consent comes back or 5 minutes pass. The
+ * client fields are optional: the server falls back to its env.
+ */
+export async function startGoogleConnect(body: {
+  name: string;
+  store?: "file" | "aws";
+  client_id?: string;
+  client_secret_env?: string;
+  client_file?: string;
+}): Promise<GoogleConnectStart> {
+  return requestParsed("/credentials/google/start", GoogleConnectStart, {
+    method: "POST",
+    body: JSON.stringify(body),
+    errorLabel: "POST /credentials/google/start",
+  });
+}
+
+/** GET /api/credentials/google/status — how a started connect ended. */
+export async function googleConnectStatus(
+  state: string,
+): Promise<GoogleConnectStatus> {
+  const raw = await request<unknown>(
+    `/credentials/google/status?state=${encodeURIComponent(state)}`,
+  );
+  return GoogleConnectStatus.parse(raw);
+}
+
+/**
+ * DELETE /api/credentials/{name}. 409 carries `usages`; a delete that
+ * leaves a Secrets Manager secret in AWS answers 200 with its ARN in
+ * `left_secret_arn`.
+ */
 export async function deleteCredential(
   name: string,
   opts: { force?: boolean } = {},
-): Promise<{ usages?: { source_name: string }[] } | null> {
+): Promise<{ usages?: { source_name: string }[]; left_secret_arn?: string } | null> {
   const params = opts.force ? "?force=1" : "";
   return requestDelete(
     `/credentials/${encodeURIComponent(name)}${params}`,
@@ -125,6 +174,8 @@ export async function registerSource(spec: {
   region?: string;
   starting_position?: string;
   endpoint?: string;
+  site_url?: string;
+  search_type?: string;
 }): Promise<SourceSpec> {
   // kind omitted on purpose — the server sniffs `s3://` vs `https://`
   // out of the URL field. Caller can still pass kind explicitly when
@@ -159,6 +210,8 @@ export async function updateSource(
     region?: string;
     starting_position?: string;
     endpoint?: string;
+    site_url?: string;
+    search_type?: string;
   },
 ): Promise<SourceSpec> {
   return requestParsed(`/sources/${encodeURIComponent(name)}`, SourceSpec, {

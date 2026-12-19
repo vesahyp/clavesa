@@ -66,6 +66,18 @@ variable "google_parameter" {
   default     = "/clavesa-ui/google"
 }
 
+variable "google_connect_parameter" {
+  description = "SSM SecureString with JSON {\"client_id\":\"...\",\"client_secret\":\"...\"} for the Google connect (ADR-044): the OAuth client whose redirect list holds https://<ui_domain>/connect/google/callback. The Lambda reads it at request time. While it does not exist the connect routes answer 404 and the UI hides the button."
+  type        = string
+  default     = "/clavesa-ui/google-connect"
+}
+
+variable "google_connect_enabled" {
+  description = "Turn on the hosted Google connect (ADR-044). ADR-044 is Proposed: it stays off until someone without the Mac needs it. Only when true does the stack add the Lambda's connect policy, the connect/pending/ lifecycle rule and GOOGLE_CONNECT_PARAMETER, and then only while google_connect_parameter exists."
+  type        = bool
+  default     = false
+}
+
 variable "check_user_parameter" {
   description = "SSM SecureString this stack writes: JSON {\"username\",\"password\"} of the scripted check user."
   type        = string

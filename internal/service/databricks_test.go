@@ -98,7 +98,7 @@ func TestConnectDatabricks_RecordsWhenChecksPass(t *testing.T) {
 		t.Errorf("GetDatabricks = %+v / %v", got, err)
 	}
 
-	if err := svc.DeleteCredential("dbx-sp", false); err == nil || !strings.Contains(err.Error(), "Databricks connection") {
+	if _, err := svc.DeleteCredential("dbx-sp", false); err == nil || !strings.Contains(err.Error(), "Databricks connection") {
 		t.Errorf("DeleteCredential of the connection's credential = %v, want refusal", err)
 	}
 

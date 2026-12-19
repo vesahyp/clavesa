@@ -75,6 +75,28 @@ const HostedCrash = lazy(() =>
 const Stats = lazy(() =>
   import("@/pages/Stats").then((m) => ({ default: m.Stats })),
 );
+// Hosted mode only (ADR-044): the Google connect on a workspace's
+// Credentials page and the page Google's redirect lands on.
+const ConnectGooglePanel = lazy(() =>
+  import("@/hosted/GoogleConnect").then((m) => ({ default: m.ConnectGooglePanel })),
+);
+const GoogleConnectCallback = lazy(() =>
+  import("@/hosted/GoogleConnect").then((m) => ({ default: m.GoogleConnectCallback })),
+);
+
+// The hosted Credentials page: the ADR-033 line, and the Google connect
+// when the server has it configured.
+function credentialsPage(): ReactNode {
+  if (rc.mode !== "hosted") return readOnlyAlt(<Credentials />, "Credentials", NOT_HOSTED.credentials);
+  return (
+    <>
+      <NotHosted title="Credentials" line={NOT_HOSTED.credentials} />
+      <Suspense fallback={null}>
+        <ConnectGooglePanel />
+      </Suspense>
+    </>
+  );
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -132,6 +154,16 @@ const app = (
             }
           />
         )}
+        {runtimeConfig.mode === "hosted" && (
+          <Route
+            path="/connect/google/callback"
+            element={
+              <Suspense fallback={null}>
+                <GoogleConnectCallback />
+              </Suspense>
+            }
+          />
+        )}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     ) : (
@@ -164,7 +196,7 @@ const app = (
               element={<OnTheMac title="Table" snapshot><TableDetail /></OnTheMac>}
             />
             <Route path="/sources" element={<OnTheMac title="Sources"><Sources /></OnTheMac>} />
-            <Route path="/credentials" element={readOnlyAlt(<Credentials />, "Credentials", NOT_HOSTED.credentials)} />
+            <Route path="/credentials" element={credentialsPage()} />
             <Route path="/unity-catalog" element={<OnTheMac title="Unity Catalog"><UnityCatalog /></OnTheMac>} />
             <Route path="/runner" element={<OnTheMac title="Runner"><Runner /></OnTheMac>} />
             <Route path="/notebooks" element={<OnTheMac title="Notebooks"><Notebooks /></OnTheMac>} />

@@ -20,6 +20,7 @@ How data actually gets in — each standalone, swap in your own source.
 - **[s3-bulk-ingest](s3-bulk-ingest.md)** — read an entire S3 bucket into a Delta table in one shot. Static archives, vendor dumps, anything you mirror as-is.
 - **[s3-trigger](s3-trigger.md)** — event-driven processing where new S3 files trigger runs automatically. EventBridge → SQS → poller → Step Functions per partition.
 - **[http-changing-source](http-changing-source.md)** — a public HTTP API whose data keeps moving (feeds, leaderboards). Full re-fetch + merge to dedupe; + append to capture the change history the API never exposes.
+- **[search-console](search-console.md)** — your site's Google search data (clicks, impressions, position by query, page, country, device) pulled daily with a watermark, appended to one table with a `grain` column, plus a dashboard. Gated by `make verify-cookbook` against a fake Google (`make gsc-e2e` runs only this recipe).
 - **[backfill](backfill.md)** — load historical files that predate the pipeline, or replay a window after fixing a transform. Stage → review → promote.
 
 ## Databricks

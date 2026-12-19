@@ -86,6 +86,9 @@ type DashboardWidget struct {
 	YField       string                `json:"y_field,omitempty"`
 	SeriesFields []string              `json:"series_fields,omitempty"`
 	LineField    string                `json:"line_field,omitempty"`
+	// Horizontal draws a bar widget as horizontal bars (ranked lists with
+	// long labels). Valid on type bar only.
+	Horizontal   bool                  `json:"horizontal,omitempty"`
 	// RegionField + TooltipField are world_map-only; ISO 3166-1 alpha-2
 	// or alpha-3 country code in the region column, a numeric metric in
 	// value_field (already declared above). Both omitempty so other
@@ -738,6 +741,9 @@ func validateDashboard(d Dashboard) error {
 		}
 		if !dashboardWidgetTypes[w.Type] {
 			return fmt.Errorf("widget %q: unknown type %q", w.ID, w.Type)
+		}
+		if w.Horizontal && w.Type != "bar" {
+			return fmt.Errorf("widget %q: horizontal is only valid on type bar, not %q", w.ID, w.Type)
 		}
 		if !names[w.Dataset] {
 			return fmt.Errorf("widget %q: references unknown dataset %q", w.ID, w.Dataset)

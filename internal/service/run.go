@@ -845,14 +845,11 @@ func (s *Service) buildInputs(ctx context.Context, g *graph.PipelineGraph, nodeI
 					if err != nil {
 						return nil, fmt.Errorf("source %q references credential %q which is not registered", name, spec.Credentials)
 					}
-					credDescriptor = map[string]any{
-						"kind":         cred.Kind,
-						"header_name":  cred.HeaderName,
-						"value_prefix": cred.ValuePrefix,
-						"secret":       cred.Secret,
-					}
+					credDescriptor = credentials.LocalRunnerDescriptor(s.workspace, cred)
 				}
 				switch spec.Kind {
+				case sources.KindSearchConsole:
+					inputs[alias] = sources.SearchConsoleDescriptor(spec, credDescriptor)
 				case "http":
 					descriptor := map[string]any{
 						"kind":   "http",
@@ -1316,14 +1313,16 @@ func (s *Service) runTransform(ctx context.Context, image, pipelineDir, workdir 
 		}
 		env = append(env, name+"="+v)
 	}
+	env = append(env, searchConsoleEnv(inputs)...)
 	// ADR-017 slice 3: forward AWS credentials when any input on this
 	// transform is kind=s3. Spark's S3A reads use the
 	// DefaultAWSCredentialsProviderChain, which checks env vars first;
 	// pass through whatever the host shell has so `compute=local`
 	// pipelines work against same-account S3 sources without extra
-	// configuration. No-op for transforms with no s3 inputs.
+	// configuration. No-op for transforms with no s3 inputs. An arn:
+	// credential needs them too: the runner reads it with boto3.
 	var awsArgs []string
-	if hasS3Input(inputs) || hasS3Output(buildLocalOutputs(node, outputTarget)) {
+	if hasS3Input(inputs) || hasS3Output(buildLocalOutputs(node, outputTarget)) || hasARNCredential(inputs) {
 		// Shared passthrough + host-resolved explicit credentials —
 		// same args every host-spawned AWS-reaching container gets,
 		// see runner.AWSEnvDockerArgs. Also forwarded for S3-writing
@@ -1570,9 +1569,15 @@ func (s *Service) runPipelineBundle(ctx context.Context, image, pipelineDir, wor
 	// passthrough, read-only ~/.aws mount, plus host-resolved explicit
 	// credentials so SSO / credential_process profiles work inside the
 	// container's JVMs too).
+	for _, bt := range bundle {
+		if e := searchConsoleEnv(bt.Inputs); len(e) > 0 {
+			env = append(env, e...)
+			break
+		}
+	}
 	var awsArgs []string
 	for _, bt := range bundle {
-		if hasS3Input(bt.Inputs) || hasS3Output(bt.Outputs) {
+		if hasS3Input(bt.Inputs) || hasS3Output(bt.Outputs) || hasARNCredential(bt.Inputs) {
 			awsArgs = runner.AWSEnvDockerArgs(ctx, workspace.AWSConfigOptions(ctx, s.workspace)...)
 			break
 		}
@@ -2051,6 +2056,42 @@ func hasS3Output(outputs map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// hasARNCredential reports whether any input carries a credential stored
+// in Secrets Manager: the runner fetches it with boto3, so a local run
+// must forward the host's AWS credentials.
+func hasARNCredential(inputs map[string]any) bool {
+	for _, v := range inputs {
+		m, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		cred, ok := m["credentials"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if secret, _ := cred["secret"].(string); strings.HasPrefix(secret, "arn:aws:secretsmanager:") {
+			return true
+		}
+	}
+	return false
+}
+
+// searchConsoleEnv forwards CLAVESA_GOOGLE_ENDPOINT (the fake Google of
+// the tests) into the runner when it is set and an input is a
+// search_console source. Empty otherwise.
+func searchConsoleEnv(inputs map[string]any) []string {
+	v, ok := os.LookupEnv("CLAVESA_GOOGLE_ENDPOINT")
+	if !ok || v == "" {
+		return nil
+	}
+	for _, in := range inputs {
+		if m, ok := in.(map[string]any); ok && m["kind"] == "search_console" {
+			return []string{"CLAVESA_GOOGLE_ENDPOINT=" + v}
+		}
+	}
+	return nil
 }
 
 // envVarsForCredentials walks an inputs map looking for env:-backed

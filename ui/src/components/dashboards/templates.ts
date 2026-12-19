@@ -63,6 +63,7 @@ function emptyWidget(
     y_field: "",
     series_fields: [],
     line_field: "",
+    horizontal: false,
     region_field: "",
     tooltip_field: "",
     layout,

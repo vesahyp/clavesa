@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -71,26 +72,53 @@ func (s *Service) GetCredential(name string) (CredentialSpec, error) {
 // (CLI/HTTP layers translate it to "credential X not registered" /
 // 404). Without this wrap, the CLI used to print the raw filesystem
 // path, leaking workspace internals.
-func (s *Service) DeleteCredential(name string, force bool) error {
-	if _, err := s.GetCredential(name); err != nil {
+//
+// leftSecretARN is the credential's secret when it is an
+// arn:aws:secretsmanager: reference, of any kind: the delete removes
+// only the registry entry, and that secret stays in AWS. The callers say
+// so with LeftSecretMessage.
+func (s *Service) DeleteCredential(name string, force bool) (leftSecretARN string, err error) {
+	cred, err := s.GetCredential(name)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &notRegisteredError{kind: "credential", name: name}
+			return "", &notRegisteredError{kind: "credential", name: name}
 		}
-		return err
+		return "", err
 	}
 	if !force {
 		if m, err := s.loadManifest(); err == nil && m.Databricks != nil && m.Databricks.Credential == name {
-			return &ErrCredentialUsedByConnection{Name: name}
+			return "", &ErrCredentialUsedByConnection{Name: name}
 		}
 		usages, err := s.findCredentialUsages(name)
 		if err != nil {
-			return fmt.Errorf("scan sources for credential usage: %w", err)
+			return "", fmt.Errorf("scan sources for credential usage: %w", err)
 		}
 		if len(usages) > 0 {
-			return &ErrCredentialInUse{Name: name, Usages: usages}
+			return "", &ErrCredentialInUse{Name: name, Usages: usages}
 		}
 	}
-	return s.credentialStore().Delete(name)
+	if err := s.credentialStore().Delete(name); err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(cred.Secret, "arn:aws:secretsmanager:") {
+		leftSecretARN = cred.Secret
+	}
+	// The refresh token that connect-google wrote goes with the
+	// credential. Only that exact file: a file: secret the user manages
+	// elsewhere is theirs and stays.
+	if cred.Kind == credentials.KindGoogleOAuth && cred.Secret == "file:"+googleSecretRelPath(name) {
+		p := filepath.Join(s.workspace, filepath.FromSlash(googleSecretRelPath(name)))
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("credential %q deleted, but its secret file %s was not: %w", name, p, err)
+		}
+	}
+	return leftSecretARN, nil
+}
+
+// LeftSecretMessage tells that a deleted credential's Secrets Manager
+// secret stays, and how to delete it.
+func LeftSecretMessage(arn string) string {
+	return "The secret " + arn + " stays in Secrets Manager. Delete it with: aws secretsmanager delete-secret --secret-id " + arn
 }
 
 // findCredentialUsages returns every source spec whose `credentials`

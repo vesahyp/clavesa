@@ -40,6 +40,7 @@ A dashboard is one JSON file. Save this as `taxi-revenue.json` — **the file na
 - **Widgets** bind a `type` to a `dataset` and map columns to roles. The role fields depend on the type:
   - `big_number` → `value_field`
   - `line` / `bar` / `stacked_bar` / `bar_line` → `x_field`, `y_field` (+ `series_fields` for stacked, `line_field` for bar_line)
+  - `bar` also takes optional `"horizontal": true`: bars run left to right with the labels on the y axis, in dataset order (first row on top), for ranked lists with long labels. Other types refuse it.
   - `pie` / `donut` → `y_field`
   - `table` → no field mapping; shows the dataset as-is
   - `world_map` → `value_field`, `region_field` (ISO country code), optional `tooltip_field`
@@ -100,7 +101,7 @@ Add interactive filters with a `controls` array. A `time_range` control exposes 
 
 The period picker offers the last 1 hour, 24 hours, 7, 30 and 90 days, plus a custom range. Leave `default` out and the period comes from the time column of the SQL that uses the control (an item of its SELECT list or GROUP BY: `event_hour` or `date_trunc('hour', ts)`, `event_date` or `CAST(ts AS DATE)`, `date_trunc('month', ts)`): 24 hours for data by the hour or finer, 7 days for daily data, 90 days for weekly or monthly data, and 7 days when there is no such column. Table names and WHERE filters do not count, nor does a breakdown such as `hour(ts)`. A period under an hour is read as an hour (the picker shows "Last 1 hour"), and an older default the picker no longer offers (`now-5m`, `now-3h`, `now-12h`, `now-3d`) takes the nearest one left. The page refreshes itself only if the viewer asks (Refresh: off, 5 min, 15 min or 1 hour); each refresh moves a relative period to the new time, so the charts show the newer rows.
 
-Then reference it: `... WHERE trip_date BETWEEN '{{tr.start}}' AND '{{tr.end}}'`. From the CLI, pass values with `--param`:
+Then reference it: `... WHERE trip_date BETWEEN {{tr.start}} AND {{tr.end}}` (clavesa inserts each value as a quoted string literal: do not add quotes). From the CLI, pass values with `--param`:
 
 ```bash
 bin/clavesa dashboards render taxi-revenue --param tr.start=2024-02-01 --param tr.end=2024-02-29 --workspace $WS

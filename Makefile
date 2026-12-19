@@ -1,4 +1,4 @@
-.PHONY: setup dev build build-bin release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check
+.PHONY: setup dev build build-bin gsc-oauth-check gsc-client-to-ssm gsc-google-setup gsc-web-check release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook gsc-e2e release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check
 
 # Where a dev build goes. In clavesa-dev (the tree with site/), bin/clavesa
 # is the released binary that the nightly jobs of clavesa.dev and the other
@@ -44,7 +44,7 @@ dev: ## Start backend (:8080) and frontend (:5173)
 	@./scripts/dev.sh
 
 sync-runner: ## Copy runner/ → internal/runner/files/ so the embedded copy used by `clavesa workspace init` stays in sync
-	cp runner/Dockerfile runner/runner.py runner/run_lock.py runner/stream_query.py runner/spark_conf.py runner/unity_catalog.py runner/bundle_task.py runner/notebook_supervisor.py runner/notebook_repl.py runner/clavesa_bots.py runner/clavesa_bots_ranges_v4.txt runner/requirements.txt runner/extra-requirements.txt runner/entrypoint.sh runner/spark-class runner/download_jars.sh internal/runner/files/
+	cp runner/Dockerfile runner/runner.py runner/run_lock.py runner/stream_query.py runner/spark_conf.py runner/unity_catalog.py runner/search_console.py runner/bundle_task.py runner/notebook_supervisor.py runner/notebook_repl.py runner/clavesa_bots.py runner/clavesa_bots_ranges_v4.txt runner/requirements.txt runner/extra-requirements.txt runner/entrypoint.sh runner/spark-class runner/download_jars.sh internal/runner/files/
 	mkdir -p internal/runner/files/patches && cp runner/patches/*.patch internal/runner/files/patches/
 
 datacenter-ranges: ## Refresh runner/clavesa_bots_ranges_v4.txt (the bot classifier's datacenter IPv4 ranges) from the X4BNet list; commit the result
@@ -116,8 +116,8 @@ test-go-race: ## The CLI package's unit tests three times under the race detecto
 # -count=1 on the integration suites: they exercise bin/clavesa and the
 # runner image — external artifacts Go's test cache can't see — so a
 # cached PASS can predate the binary it claims to verify.
-test-cli: $(if $(SKIP_BUILD),,build-bin) ## Build binary + CLI pipeline cycle (Go-driven)
-	go test -v -count=1 -timeout 30m -tags integration ./tests/cli/...
+test-cli: $(if $(SKIP_BUILD),,build-bin) ## Build binary + CLI pipeline cycle (Go-driven); RUN=<regex> runs only the matching tests
+	go test -v -count=1 -timeout 30m -tags integration $(if $(RUN),-run '$(RUN)') ./tests/cli/...
 
 test-bots-spark: build-runner ## clavesa_bots.flag_bots on real Spark in the runner image: raw logs without sid/e, the session rule, missing columns (docker)
 	docker run --rm --entrypoint python3 -v $(CURDIR):/w -w /w $(RUNNER_IMAGE):$(RUNNER_VERSION) tests/runner/spark_clavesa_bots.py
@@ -433,6 +433,25 @@ verify-readme: stamp-begin-verify-readme $(if $(SKIP_BUILD),,build) ## Walk the 
 verify-cookbook: stamp-begin-verify-cookbook $(if $(SKIP_BUILD),,build) .venv-tools ## Walk the cookbook recipes literally against a fresh tempdir workspace (local S3 via moto) and assert outcomes — release-gates / nightly, NOT per-commit (GH #86)
 	@PATH="$(CURDIR)/.venv-tools/bin:$$PATH" ./scripts/verify-cookbook.sh
 	@./scripts/green-stamp.sh write verify-cookbook
+
+gsc-e2e: $(if $(SKIP_BUILD),,build) .venv-tools ## Run only the search-console cookbook recipe against scripts/fake-google.py (no stamp)
+	@CLAVESA_COOKBOOK_RECIPES=search-console PATH="$(CURDIR)/.venv-tools/bin:$$PATH" ./scripts/verify-cookbook.sh
+
+dashboard-shots: ## Desktop + iPhone 16 shots of one dashboard, each widget must draw a chart, 0 console errors → .shots/dashboard/<slug>/ (BASE_URL=<a running clavesa ui> SLUG=<dashboard>)
+	cd ui && npx playwright install chromium
+	node ui/scripts/dashboard-shots.mjs
+
+gsc-oauth-check: ## Ask Google whether the OAuth client (CLAVESA_GOOGLE_CLIENT_ID, a Desktop app client) accepts the loopback redirect http://127.0.0.1:53682/callback; GSC_REDIRECTS adds more addresses
+	@./scripts/gsc-oauth-check.sh
+
+gsc-client-to-ssm: ## Move the downloaded Desktop app client JSON (client_secret_*.json in ~/Downloads, "installed" key only) into SSM SecureString GSC_CLIENT_PARAM (default /clavesa/google-search-console-client) and delete the download; never prints the secret
+	@./scripts/gsc-client-to-ssm.sh
+
+gsc-google-setup: ## In a Chrome window: create the Google project clavesa, enable the Search Console API, set up the consent screen, create the Desktop client into SSM, then connect-google (GSC_WORKSPACE, default ~/clavesa-workspaces/gsc-tienoo). Hand steps: the sign-in and Allow
+	AWS_PROFILE=$${AWS_PROFILE:-personal} AWS_REGION=$${AWS_REGION:-eu-north-1} node ui/scripts/google-setup.mjs
+
+gsc-web-check: ## Search Console web page vs the imported site grain, with a screenshot, in the signed-in window of gsc-google-setup (GSC_SITE, GSC_DAYS, GSC_WORKSPACE, GSC_TABLE), one day at a time; exit 1 when a day differs
+	AWS_PROFILE=$${AWS_PROFILE:-personal} AWS_REGION=$${AWS_REGION:-eu-north-1} node ui/scripts/gsc-web-check.mjs
 
 release-gates: build ## Run the four release gates (memory-gated serial/concurrent) + stamps; logs in .gates/, heartbeat in .gates/progress.log (GH #84)
 	@./scripts/release-gates.sh

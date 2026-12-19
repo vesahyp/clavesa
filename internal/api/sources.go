@@ -44,6 +44,8 @@ type SourceSpec struct {
 	Region                    string   `json:"region,omitempty"`
 	StartingPosition          string   `json:"starting_position,omitempty"`
 	Endpoint                  string   `json:"endpoint,omitempty"`
+	SiteURL                   string   `json:"site_url,omitempty"`
+	SearchType                string   `json:"search_type,omitempty"`
 }
 
 // SourceUsage names a pipeline that references the source. Returned in
