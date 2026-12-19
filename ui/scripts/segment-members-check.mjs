@@ -1,9 +1,12 @@
 // make segment-members-check: the member list of a segment (ADR-042) on
 // a real workspace. In the people scope, under Plan is <PLAN>, the page
-// lists the known users of that plan: the API's members, all of them
-// with that plan, the ones with a visit first and the accounts with no
-// visit in the range apart; the counts agree with the segment's size and
-// its no-visit line; a column sorts; Download CSV gives the same rows.
+// lists the known users of that plan with a visit, one page of 50 that
+// the server sorts and cuts: the API sends no no-visit account and at
+// most members_limit rows (5,001 is refused); the counts agree with the
+// segment's size and its no-visit count; the accounts with no visit are
+// one count line that says since when sign-ins are seen, with no rows
+// and nothing to open; a column sorts; Download CSV gives the members
+// with a visit.
 //
 // Starts `bin/clavesa ui --workspace <WS_DIR> --read-only` (or uses
 // BASE_URL, a server of that one workspace), opens
@@ -131,11 +134,11 @@ const browser = await chromium.launch();
 const out = { ws: HOSTED ? `${base}${prefix}` : WS_DIR, source: SOURCE, days: DAYS, plan: PLAN };
 const planSeg = { match: "all", conditions: [{ kind: "attr", field: "plan", values: [PLAN] }] };
 
-const query = async (seg, members) => {
+const query = async (seg, members, extra = {}) => {
   const r = await fetch(`${base}${prefix}/api/segments/query`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth },
-    body: JSON.stringify({ v: 2, source: SOURCE, days: DAYS, scope: "people", ...(members ? { members: true } : {}), segments: [seg] }),
+    body: JSON.stringify({ v: 2, source: SOURCE, days: DAYS, scope: "people", ...(members ? { members: true, ...extra } : {}), segments: [seg] }),
   });
   if (!r.ok) throw new Error(`API: ${r.status} ${(await r.text()).slice(0, 300)}`);
   return r.json();
@@ -167,7 +170,8 @@ async function openPlanSegment(ctx) {
 // earlier in the same frame.
 async function showList(page, size) {
   await waitText(page.getByTestId("segments-size-a-n"), size);
-  await page.getByTestId("segments-top-languages").waitFor({ timeout: WAIT_MS });
+  // A segment of no one has no breakdown.
+  if (size > 0) await page.getByTestId("segments-top-languages").waitFor({ timeout: WAIT_MS });
   await page.evaluate(() => window.scrollTo(0, 0));
   await sleep(400);
 }
@@ -189,29 +193,31 @@ try {
   const api = SHOTS_ONLY ? plain : await query(planSeg, true);
   const seg = api.segments[0];
   const m = seg.members;
+  const PAGE = 50;
   if (!SHOTS_ONLY) {
     if (!m) throw new Error("the API answered with no members: is the server older than ADR-042?");
-    const visited = m.rows.filter((r) => !r.no_visit);
-    const idle = m.rows.filter((r) => r.no_visit);
-    out.api = { range: api.range, size: seg.visitors, no_visit: seg.no_visit ?? 0, columns: m.columns, members: visited.length, no_visit_members: idle.length };
-    console.log(`API ${api.range.start}..${api.range.end}, plan is ${PLAN}: ${visited.length} members with a visit, ${idle.length} with no visit; columns ${m.columns.join(", ") || "(none)"}`);
-    if (visited.length !== seg.visitors) fail(`API: ${visited.length} members with a visit, the size is ${seg.visitors}`);
-    if (idle.length !== (seg.no_visit ?? 0)) fail(`API: ${idle.length} no-visit members, no_visit is ${seg.no_visit ?? 0}`);
+    out.api = { range: api.range, size: seg.visitors, no_visit: seg.no_visit ?? 0, columns: m.columns, visited: m.visited, no_visit_count: m.no_visit, rows: m.rows.length, sort: m.sort };
+    console.log(`API ${api.range.start}..${api.range.end}, plan is ${PLAN}: ${m.visited} members with a visit, ${m.no_visit} with no visit (count only), ${m.rows.length} rows sent; columns ${m.columns.join(", ") || "(none)"}`);
+    if (m.visited !== seg.visitors) fail(`API: visited ${m.visited}, the size is ${seg.visitors}`);
+    if (m.no_visit !== (seg.no_visit ?? 0)) fail(`API: no_visit ${m.no_visit}, the size's no_visit is ${seg.no_visit ?? 0}`);
+    if (m.rows.some((r) => r.no_visit)) fail("API: a no-visit account in the rows");
+    if (m.rows.length !== Math.min(PAGE, m.visited)) fail(`API: ${m.rows.length} rows, want ${Math.min(PAGE, m.visited)} (one page)`);
     if (seg.visitors !== plain.segments[0].visitors) fail(`API: members: true changed the size (${seg.visitors} vs ${plain.segments[0].visitors})`);
-    if (m.rows.length === 0) fail(`API: no member with plan ${PLAN}`);
     const pi = m.columns.indexOf("plan");
     if (pi < 0) fail(`API: no plan column among ${m.columns.join(", ")}`);
     else if (m.rows.some((r) => r.fields[pi] !== PLAN)) fail(`API: a member whose plan is not ${PLAN}`);
     if (m.rows.some((r) => !/^[0-9a-f]{20}$/.test(r.id))) fail("API: a member id that is not a keyed id");
-    const firstIdle = m.rows.findIndex((r) => r.no_visit);
-    if (firstIdle >= 0 && m.rows.slice(firstIdle).some((r) => !r.no_visit)) fail("API: a member with a visit after the no-visit accounts");
-    if (visited.some((r) => !r.last_visit || r.visits < 1)) fail("API: a member with a visit has no last visit or no visits");
+    if (m.rows.some((r) => !r.last_visit || r.visits < 1)) fail("API: a member with a visit has no last visit or no visits");
+    // The cap holds in the API: more than 5,000 rows a page is refused,
+    // and a page past the end is empty.
+    const post = (body) =>
+      fetch(`${base}${prefix}/api/segments/query`, { method: "POST", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(body) });
+    const big = await post({ v: 2, source: SOURCE, days: DAYS, scope: "people", members: true, members_limit: 5001, segments: [planSeg] });
+    if (big.status !== 400) fail(`API: members_limit 5001 answered ${big.status}, want 400`);
+    const far = await query(planSeg, true, { members_page: 1000000 });
+    if (far.segments[0].members.rows.length !== 0) fail("API: a page past the end has rows");
     // The visitors scope has no member list.
-    const vr = await fetch(`${base}${prefix}/api/segments/query`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...auth },
-      body: JSON.stringify({ v: 2, source: SOURCE, days: DAYS, members: true, segments: [planSeg] }),
-    });
+    const vr = await post({ v: 2, source: SOURCE, days: DAYS, members: true, segments: [planSeg] });
     if (vr.status !== 400) fail(`API: members in scope visitors answered ${vr.status}, want 400`);
   }
 
@@ -223,50 +229,91 @@ try {
     const list = page.getByTestId("segments-members");
     await list.waitFor({ timeout: WAIT_MS });
     const visitedN = await waitText(page.getByTestId("segments-members-n"), seg.visitors);
-    const idleN = (seg.no_visit ?? 0) > 0 ? await waitText(page.getByTestId("segments-members-idle-n"), seg.no_visit) : 0;
-    out.page = { members: visitedN, no_visit_members: idleN };
-    console.log(`page: ${visitedN} members with a visit, ${idleN} with no visit`);
+    out.page = { members: visitedN };
     if (visitedN !== seg.visitors) fail(`page: ${visitedN} members, the API says ${seg.visitors}`);
-    if (idleN !== (seg.no_visit ?? 0)) fail(`page: ${idleN} no-visit members, the API says ${seg.no_visit ?? 0}`);
-    const more = page.getByTestId("segments-members-more");
-    if (await more.count()) await more.click();
+    if ((seg.no_visit ?? 0) > 0) {
+      // One count line, no rows, nothing to open.
+      const idle = page.getByTestId("segments-members-idle");
+      await idle.waitFor({ timeout: WAIT_MS });
+      const line = (await idle.innerText()).replace(/\s+/g, " ").trim();
+      const since = api.sign_in_start ?? "";
+      const n = (seg.no_visit ?? 0).toLocaleString("en-US");
+      const more = seg.visitors > 0 ? "more" : seg.no_visit === 1 ? "account" : "accounts";
+      const want = !since
+        ? `${n} ${more} match`
+        : since > api.range.start
+          ? `${n} ${more} match${seg.no_visit === 1 ? "es" : ""} but ${seg.no_visit === 1 ? "has" : "have"} not signed in since ${since}`
+          : `${n} ${more} match${seg.no_visit === 1 ? "es" : ""} but ${seg.no_visit === 1 ? "has" : "have"} no visit in this range`;
+      out.count_line = { sign_in_start: since, line };
+      console.log(`count line: "${line}"`);
+      if (!line.startsWith(want)) fail(`count line "${line}", want it to start "${want}"`);
+      if ((await page.getByTestId("segments-members-idle-toggle").count()) !== 0) fail("count line: still a toggle");
+      if ((await page.getByTestId("segments-members-idle-row").count()) !== 0) fail("count line: no-visit rows on the page");
+      if ((await idle.locator("button").count()) !== 0) fail("count line: something to tap");
+    }
     const rows = await page.getByTestId("segments-members-row").count();
-    const idleRows = await page.getByTestId("segments-members-idle-row").count();
-    if (rows !== seg.visitors || idleRows !== (seg.no_visit ?? 0)) fail(`page: ${rows} + ${idleRows} rows, want ${seg.visitors} + ${seg.no_visit ?? 0}`);
+    if (rows !== Math.min(PAGE, seg.visitors)) fail(`page: ${rows} rows, want ${Math.min(PAGE, seg.visitors)}`);
     const plans = await page.locator('[data-testid="segments-members-table"] td[data-col="plan"]').allInnerTexts();
     if (plans.some((p) => p.trim() !== PLAN)) fail(`page: a row whose plan is not ${PLAN}`);
+    if (seg.visitors > PAGE) {
+      await page.getByTestId("segments-members-next").click();
+      const rangeLoc = page.getByTestId("segments-members-range");
+      const until = Date.now() + WAIT_MS;
+      let r = "";
+      while (Date.now() < until && !(r = (await rangeLoc.innerText()).trim()).startsWith(`${PAGE + 1}`)) await sleep(300);
+      if (!r.startsWith(`${PAGE + 1}`)) fail(`pager: "${r}" after Next`);
+      await page.getByTestId("segments-members-prev").click();
+    }
     await showList(page, seg.visitors);
     await shot(page, `${OUT}1-phone-members.png`);
 
-    // Sort: a second column of the store (plan_since on omatienoo), up then down.
-    const sortCol = m.columns.find((c) => c !== "plan") ?? "last_visit";
-    const idx = m.columns.indexOf(sortCol);
-    const cell = (r) => (idx >= 0 ? r.fields[idx] : r.last_visit);
-    const idleVals = m.rows.filter((r) => r.no_visit).map(cell).filter((v) => v !== "");
-    await page.getByTestId(`segments-members-sort-${sortCol}`).click();
-    const shown = async () =>
-      (await page.locator(`[data-testid="segments-members-idle-row"] td[data-col="${sortCol}"]`).allInnerTexts()).map((t) => t.trim()).filter((t) => t && t !== "–");
-    const asc = await shown();
-    const want = [...idleVals].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    if (JSON.stringify(asc) !== JSON.stringify(want)) fail(`page: sort by ${sortCol} ascending is not in order`);
-    await page.getByTestId(`segments-members-sort-${sortCol}`).click();
-    const desc = await shown();
-    if (JSON.stringify(desc) !== JSON.stringify([...want].reverse())) fail(`page: sort by ${sortCol} descending is not in order`);
-    out.sort = { column: sortCol, checked: want.length };
+    // Sort and Download CSV need a member with a visit.
+    if (seg.visitors > 0) {
+      // Sort by a column of the store that is not plan, up then down: the
+      // server's order.
+      const sortCol = m.columns.find((c) => c !== "plan") ?? "last_visit";
+      const shown = async () =>
+        (await page.locator(`[data-testid="segments-members-row"] td[data-col="${sortCol}"]`).allInnerTexts()).map((t) => t.trim()).filter((t) => t && t !== "–");
+      const sorted = async (sortKey) => {
+        const r = await query(planSeg, true, { members_sort: sortKey });
+        const i = r.segments[0].members.columns.indexOf(sortCol);
+        return r.segments[0].members.rows.map((x) => (i >= 0 ? x.fields[i] : x.last_visit)).filter((v) => v !== "");
+      };
+      const waitRows = async (want) => {
+        const end = Date.now() + WAIT_MS;
+        let got = [];
+        while (Date.now() < end) {
+          got = await shown();
+          if (JSON.stringify(got) === JSON.stringify(want)) return got;
+          await sleep(300);
+        }
+        return got;
+      };
+      await page.getByTestId(`segments-members-sort-${sortCol}`).click();
+      const ascWant = await sorted(sortCol === "last_visit" ? "-last_visit" : sortCol);
+      const asc = await waitRows(ascWant);
+      if (JSON.stringify(asc) !== JSON.stringify(ascWant)) fail(`page: sort by ${sortCol} is not the server's order`);
+      const ascCopy = [...ascWant].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      if (sortCol !== "last_visit" && JSON.stringify(ascWant) !== JSON.stringify(ascCopy)) fail(`API: sort by ${sortCol} is not ascending`);
+      await page.getByTestId(`segments-members-sort-${sortCol}`).click();
+      const descWant = await sorted(sortCol === "last_visit" ? "last_visit" : `-${sortCol}`);
+      const desc = await waitRows(descWant);
+      if (JSON.stringify(desc) !== JSON.stringify(descWant)) fail(`page: sort by ${sortCol} the other way is not the server's order`);
+      out.sort = { column: sortCol, checked: ascWant.length };
 
-    // Download CSV.
-    const [dl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("segments-members-csv").click()]);
-    const csvPath = `${OUT}members.csv`;
-    await dl.saveAs(csvPath);
-    const lines = readFileSync(csvPath, "utf8").trim().split(/\r?\n/);
-    const head = lines[0].split(",");
-    const wantHead = [...m.columns, "last_visit", "visits", "no_visit", "id"];
-    out.csv = { file: dl.suggestedFilename(), rows: lines.length - 1, header: head };
-    console.log(`CSV ${dl.suggestedFilename()}: ${lines.length - 1} rows, header ${head.join(",")}`);
-    if (JSON.stringify(head) !== JSON.stringify(wantHead)) fail(`CSV header ${head.join(",")}, want ${wantHead.join(",")}`);
-    if (lines.length - 1 !== m.rows.length) fail(`CSV: ${lines.length - 1} rows, the API has ${m.rows.length}`);
-    const ids = new Set(m.rows.map((r) => r.id));
-    if (lines.slice(1).some((l) => !ids.has(l.split(",").at(-1)))) fail("CSV: a row that is not a member");
+      // Download CSV: the members with a visit, up to 5,000.
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("segments-members-csv").click()]);
+      const csvPath = `${OUT}members.csv`;
+      await dl.saveAs(csvPath);
+      const lines = readFileSync(csvPath, "utf8").trim().split(/\r?\n/);
+      const head = lines[0].split(",");
+      const wantHead = [...m.columns, "last_visit", "visits", "no_visit", "id"];
+      out.csv = { file: dl.suggestedFilename(), rows: lines.length - 1, header: head };
+      console.log(`CSV ${dl.suggestedFilename()}: ${lines.length - 1} rows, header ${head.join(",")}`);
+      if (JSON.stringify(head) !== JSON.stringify(wantHead)) fail(`CSV header ${head.join(",")}, want ${wantHead.join(",")}`);
+      if (lines.length - 1 !== Math.min(5000, seg.visitors)) fail(`CSV: ${lines.length - 1} rows, want ${Math.min(5000, seg.visitors)}`);
+      if (lines.slice(1).some((l) => l.split(",").at(-2) !== "false")) fail("CSV: a no-visit account");
+    } else if ((await page.getByTestId("segments-members-csv").count()) !== 0) fail("page: Download CSV with no member to download");
   } else {
     await showList(page, seg.visitors);
     await shot(page, `${OUT}1-phone-members.png`);

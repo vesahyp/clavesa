@@ -163,7 +163,7 @@ Examples:
 				if n == 0 {
 					return ""
 				}
-				return fmt.Sprintf("; not counted: %d with no visit in the range", n)
+				return fmt.Sprintf("; not counted: %d %s", n, res.NoVisitMeaning())
 			}
 			fmt.Printf("%s to %s: %d %s%s\n", res.Range.Start, res.Range.End, res.Total.Visitors, unit, noVisit(res.Total.NoVisit))
 			for i, s := range res.Segments {

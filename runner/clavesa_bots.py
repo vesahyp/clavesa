@@ -32,9 +32,24 @@ is forged, a "headless browser" from any IP: EdgeHTML ended at Chrome/70.
 So is "Chrome/<n>.<n>" with no third version part.
 
 With webdriver=, a hit whose browser reported navigator.webdriver true
-(the tracker's wd=1 on session_start) is a "headless browser" from any
-IP: WebDriver, Playwright and Puppeteer set it, and a person's browser
-does not. With session= it spreads to the whole session.
+(the tracker's wd=1) is a "headless browser" from any IP: WebDriver,
+Playwright and Puppeteer set it, and a person's browser does not. With
+session= it spreads to the whole session. Since v2.34.4 the tracker
+sends nothing at all for such a browser unless a test opts in
+(window.__TRACKER_TEST__), and then wd=1 rides on every beacon; v2.34.3
+sent it on session_start only.
+
+With session= and event=, a session that never loaded a page is "no page
+load", from any IP: no session_start, no pageview and nothing but what a
+page reports by itself as it closes or scrolls past (NO_VISIT_EVENTS:
+session_end, lcp, cls, view, displayed). kirja.tienoo.com 2026-12-18: a
+Playwright check's lcp and cls escaped its page.route as the context
+closed and counted as a visitor. A tab left open overnight and closed
+the next day looks the same, and it is no visit on that day either. A
+phone app or tab resumed after the 30-minute session ends starts a
+session with no session_start or pageview too, but it sends the site's
+own events (a tap, a screen), and any event outside NO_VISIT_EVENTS
+keeps the session a person.
 
 Without the session columns (raw log lines, or one hit in bot_name()) the
 v2.34.0 rule stays: a datacenter IP alone makes a bot, and flag_bots
@@ -204,6 +219,12 @@ HEADLESS_VIEWPORTS = ("800x600", "1280x720")
 # it too. A site adds its own in flag_bots(interaction_events=...).
 INTERACTION_EVENTS = ("click", "scroll", "inp")
 
+# The tracker's events that a page sends by itself, with no page load in
+# the session and no input: session_end, lcp and cls on pagehide, view and
+# displayed when an element is on screen. A session of only these is "no
+# page load" (with session= and event=).
+NO_VISIT_EVENTS = ("session_end", "lcp", "cls", "view", "displayed")
+
 SESSION_WARNING = (
     "[clavesa] WARNING clavesa_bots: flag_bots ran without session= and event=, so every "
     "hit from a datacenter IP is a bot, VPN and corporate-proxy readers too. Fix: pass "
@@ -366,9 +387,9 @@ def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None =
     HEADLESS_VIEWPORTS size is a bot whatever it did.
     webdriver: optional,
     a column that is 1 or true when the browser reported
-    navigator.webdriver (the tracker's wd on session_start, null
-    elsewhere): that hit is a "headless browser", and with session= its
-    whole session. The IP column is the caller's to drop."""
+    navigator.webdriver (the tracker's wd, on every beacon since
+    v2.34.4 and on session_start before): that hit is a "headless
+    browser", and with session= its whole session. The IP column is the caller's to drop."""
     from pyspark.sql import Window
     from pyspark.sql import functions as F
     from pyspark.sql.types import BooleanType, StringType, StructField, StructType
@@ -417,9 +438,15 @@ def flag_bots(df, ua: str = "ua", ip: str | None = "c_ip", session: str | None =
         # of the session is a headless browser. Only automation spreads: a
         # missing agent or an IP-dependent old Chrome stays on its own hit.
         automated = F.max((name == "headless browser").cast("int")).over(w) == 1
+        # Nothing in the session but what a page sends by itself as it
+        # closes or scrolls: no page was loaded in it (module docstring).
+        acted = F.max(F.coalesce(
+            (~F.col(event).isin(list(NO_VISIT_EVENTS))).cast("int"), F.lit(0))).over(w) == 1
+        no_visit = has_sid & ~acted
         name = (F.when(has_sid & automated, F.lit("headless browser"))
                 .when(name != "", name)
                 .when(scanner, F.lit("datacenter"))
+                .when(no_visit, F.lit("no page load"))
                 # A hit with no session (a page request, not a beacon) has
                 # no second signal: the v2.34.0 rule.
                 .when(~has_sid & F.col("is_datacenter"), F.lit("datacenter"))

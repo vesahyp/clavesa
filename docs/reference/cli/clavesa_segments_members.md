@@ -10,7 +10,9 @@ any other column but the user id), the last visit, and the visits
 the range match too: they come last, marked "no visit".
 
 The segment is JSON, or @file; with none, every known user is listed.
---csv writes the same CSV as Download CSV on the page.
+--csv writes the columns of Download CSV on the page. The page lists
+only the members with a visit, a page at a time, and its file holds at
+most 5,000 of them; this command lists every member.
 
 Examples:
   clavesa segments members --source map-events --days 30 \

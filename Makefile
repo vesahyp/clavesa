@@ -270,7 +270,7 @@ ui-segments-shots: $(if $(or $(LIVE),$(BASE_URL)),,build) ## Segments page (ADR-
 	cd ui && npx playwright install chromium
 	node ui/scripts/segments-shots.mjs
 
-tracker-scroll-check: ## web-tracker/tracker.js in real chromium: an anchor jump on load, a script scroll and a dispatched wheel send no "scroll" beacon; a mouse wheel, the End key and a touch swipe send 25/50/75/100; a script click sends no "click"; session_start carries wd=1 only under navigator.webdriver (TRACKER=<file> runs it on another copy)
+tracker-scroll-check: ## web-tracker/tracker.js in real chromium: an anchor jump on load, a script scroll and a dispatched wheel send no "scroll" beacon; a mouse wheel, the End key and a touch swipe send 25/50/75/100; a script click sends no "click"; under navigator.webdriver nothing is sent without window.__TRACKER_TEST__, and with it every beacon carries wd=1 (TRACKER=<file> runs it on another copy)
 	cd ui && npx playwright install chromium
 	node ui/scripts/tracker-scroll-check.mjs
 
@@ -286,7 +286,7 @@ segment-people-check: build ## Segments on a real workspace: People (known users
 	cd ui && npx playwright install chromium
 	node ui/scripts/people-count-check.mjs
 
-segment-members-check: build ## The member list of a segment (ADR-042) on a real workspace: in scope People under Plan is $$PLAN the page lists the API's members, all of that plan, the ones with a visit first and the accounts with no visit apart, counts equal to the size and its no-visit line, a column sorts, Download CSV has the same rows (iPhone 16 and desktop) → .shots/segment-members/ (WS_DIR=~/Repositories/omatienoo/analytics/clavesa, SOURCE=map-events, PLAN=paid, OUT, BASE_URL; SHOTS_ONLY=1 for screenshots of a build without the list; the screenshots black out MASK_COLS=email, MASK_COLS= shows all); HOSTED=1 checks https://ui.clavesa.dev/w/$$WS/segments as the check user in group all for the run only (WS=omatienoo-traffic, PROFILE=personal)
+segment-members-check: build ## The member list of a segment (ADR-042) on a real workspace: in scope People under Plan is $$PLAN the page lists one server-side page (50) of the members of that plan with a visit, the API sends no no-visit account and refuses members_limit 5001, the accounts with no visit are one count line that says since when sign-ins are seen (sign_in_start) with no rows, counts equal to the size and its no-visit count, a column sorts in the server order, Download CSV has the members with a visit (iPhone 16 and desktop) → .shots/segment-members/ (WS_DIR=~/Repositories/omatienoo/analytics/clavesa, SOURCE=map-events, PLAN=paid, OUT, BASE_URL; SHOTS_ONLY=1 for screenshots of a build without the list; the screenshots black out MASK_COLS=email, MASK_COLS= shows all); HOSTED=1 checks https://ui.clavesa.dev/w/$$WS/segments as the check user in group all for the run only (WS=omatienoo-traffic, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/segment-members-check.mjs
 

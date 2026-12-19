@@ -136,6 +136,14 @@ type EventRequest struct {
 	// Members asks for the member list of the first segment (scope
 	// people only, ADR-042): EventSize.Members.
 	Members bool `json:"members,omitempty"`
+	// MembersSort orders the member list: "visits" (the default),
+	// "last_visit" or a column of the user store; a "-" in front sorts
+	// from the largest down. An unknown key sorts by visits.
+	MembersSort string `json:"members_sort,omitempty"`
+	// MembersPage is the page of the member list, from 0, of
+	// MembersLimit rows (default MembersPageSize, at most MaxMembers).
+	MembersPage  int `json:"members_page,omitempty"`
+	MembersLimit int `json:"members_limit,omitempty"`
 	// AllMembers lifts the member list's caps (MaxMembers,
 	// MaxMembersBytes): the CLI, which has no response limit. Never from
 	// a request body.
@@ -216,6 +224,12 @@ type EventResult struct {
 	Total    EventSize    `json:"total"`
 	Segments []EventSize  `json:"segments"`
 	Choices  EventChoices `json:"choices"`
+	// SignInStart, in scope people: the day of the first sign-in (an
+	// auth event of a person) in the data, "" when it has none. When it
+	// is after the range's start, an account with no visit was not seen
+	// signed in since that day; before it, the data cannot tell whether
+	// the account came (ADR-042, amended 2026-12-18).
+	SignInStart string `json:"sign_in_start,omitempty"`
 }
 
 // EventDataset is a source's events, sorted by time, ready to evaluate.
@@ -233,6 +247,9 @@ type EventDataset struct {
 	// keyed user's values in them, for the member list (ADR-042).
 	userCols   []string
 	userFields map[string][]string
+	// signInStart: the day of the first auth event of a person, "" when
+	// there is none.
+	signInStart string
 }
 
 // SetUsers gives the dataset the app's users: keyed user id -> plan.
@@ -279,6 +296,9 @@ func NewEventDataset(evs []Event, domain string, loc *time.Location) *EventDatas
 		if e.E == "pageview" {
 			ds.pvSess[e.S] = true
 		}
+		if e.E == AuthEvent && e.Pn != "" && ds.signInStart == "" {
+			ds.signInStart = ds.dayOf(e.T)
+		}
 	}
 	return ds
 }
@@ -310,6 +330,12 @@ func ValidateEventRequest(req EventRequest) error {
 	}
 	if req.Members && req.Scope != "people" {
 		return fmt.Errorf("members: only in scope people")
+	}
+	if req.MembersPage < 0 || req.MembersLimit < 0 || req.MembersLimit > MaxMembers {
+		return fmt.Errorf("members_page must be 0 or more, members_limit 0 to %d", MaxMembers)
+	}
+	if len(req.MembersSort) > MaxValueLen {
+		return fmt.Errorf("members_sort is longer than %d characters", MaxValueLen)
 	}
 	if len(req.Segments) > MaxEventSegments {
 		return fmt.Errorf("at most %d segments", MaxEventSegments)
@@ -558,6 +584,9 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 		Scope: scope,
 		Total: ds.size(order, days, firstDay),
 	}
+	if scope == "people" {
+		res.SignInStart = ds.signInStart
+	}
 	for _, seg := range req.Segments {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -580,7 +609,7 @@ func (ds *EventDataset) Evaluate(ctx context.Context, req EventRequest) (*EventR
 			sz.Next = ds.next(ctx, order, in, seg, sessSource)
 		}
 		if req.Members && len(res.Segments) == 0 {
-			sz.Members = ds.members(in, end, req.AllMembers)
+			sz.Members = ds.members(in, end, req)
 		}
 		if req.Values != nil && req.Values.Name != "" && len(res.Segments) == 0 {
 			sz.Values = ds.values(ctx, order, in, seg, sessSource, req.Values.Name)

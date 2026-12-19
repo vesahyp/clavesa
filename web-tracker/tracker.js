@@ -47,6 +47,16 @@
   // also window.__PRERENDER__, and a page must not switch tracking off by
   // having one.
   if (window.__PRERENDER__ === true) config.enabled = false;
+  // A browser driven by automation (WebDriver, Playwright and Puppeteer set
+  // navigator.webdriver) is a test run, a screenshot run or a crawler, not a
+  // visitor, so the tracker is off for it on every site. A test that must
+  // prove the tracker works sets window.__TRACKER_TEST__ = true in an init
+  // script. Its beacons then go out, each with wd=1, and clavesa_bots
+  // classes the whole session a headless browser: an opted-in test is
+  // never counted as a visit either.
+  var automated = false;
+  try { automated = navigator.webdriver === true; } catch (e) {}
+  if (automated && window.__TRACKER_TEST__ !== true) config.enabled = false;
 
   // The signed-in identity, when the site hands one over (see setAuthId). Null
   // for every visit that never signs in, which is most of them.
@@ -140,6 +150,11 @@
       // Tracker-made, like the ids, so it skips scrub(). A site field of the
       // same name (data.bl) still wins below.
       if (browserLang) params.set("bl", browserLang);
+      // wd=1 on every beacon of an automated browser (only an opted-in test
+      // gets here), so the pipeline classes its session a bot even when the
+      // run closes before its session_start beacon leaves. Tracker-made, so
+      // it skips scrub().
+      if (automated) params.set("wd", "1");
       if (data) for (var key in data) if (data[key] != null) params.set(key, scrub(data[key]));
 
       var url = config.endpoint + "?" + params.toString();
@@ -259,11 +274,7 @@
       track("session_start", {
         ref: trunc(document.referrer, 100),
         vw: window.innerWidth,
-        vh: window.innerHeight,
-        // wd=1 when the browser says it is driven by automation (WebDriver,
-        // Playwright, Puppeteer set navigator.webdriver). clavesa_bots marks
-        // the session a headless browser. Absent for everyone else.
-        wd: navigator.webdriver === true ? 1 : null
+        vh: window.innerHeight
       });
     }
 

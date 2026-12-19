@@ -233,6 +233,10 @@ try {
     desktop: await browser.newContext({ viewport: { width: 1280, height: 800 } }),
     shared: await browser.newContext({ viewport: { width: 1280, height: 800 } }),
   };
+  // Playwright sets navigator.webdriver, and the tracker sends nothing for
+  // an automated browser unless the test opts in (web-tracker/README.md,
+  // "Automated browsers").
+  for (const c of Object.values(ctxs)) await c.addInitScript(() => { window.__TRACKER_TEST__ = true; });
   const uids = {};
   {
     const p = await ctxs.phone.newPage();
@@ -384,7 +388,10 @@ try {
   const text = await page.getByTestId("segments-size-a-text").first().innerText();
   const idle = await page.getByTestId("segments-size-a-no-visit").first().innerText();
   console.log(`page summary: ${text} / ${idle}`);
-  if (!/Not counted: 1 matching account with no visit/.test(idle)) fail(`page: no-visit line is "${idle}", want "Not counted: 1 matching account with no visit in this range"`);
+  // Its sign-ins are today, inside the range: "no visit" then means "not
+  // seen signed in since" the first one (ADR-042, amended 2026-12-18).
+  if (!/Not counted: 1 matching account (with no visit|not seen signed in since \d{4}-\d{2}-\d{2}, when sign-in tracking began)/.test(idle))
+    fail(`page: no-visit line is "${idle}", want "Not counted: 1 matching account not seen signed in since <day>, when sign-in tracking began"`);
   await shot(page, "2-paid-not-signed-in");
   await page.close();
 } catch (e) {

@@ -24,9 +24,11 @@
 //    passes only when touchstart opens scroll.
 // 7. A script's el.click() on a [data-track] element: no "click" beacon;
 //    a real mouse click on it: one.
-// 8. session_start carries wd=1, because Playwright sets
-//    navigator.webdriver; with navigator.webdriver false (a person's
-//    browser) it carries no wd.
+// 8. Playwright sets navigator.webdriver, so without the test opt-in
+//    (window.__TRACKER_TEST__) the tracker sends nothing at all. Cases 1
+//    to 7 opt in. With the opt-in, every beacon carries wd=1; with
+//    navigator.webdriver false (a person's browser) beacons go out and
+//    none carries wd.
 //
 // Env: TRACKER (default web-tracker/tracker.js) runs the cases on another
 // copy, for example the released one, to see the cases fail there.
@@ -72,8 +74,11 @@ const BASE = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch();
 
 // Runs one case in a fresh context and returns the beacons of its session.
-async function visit(path, act, opts = { viewport: { width: 1280, height: 800 } }, init = null) {
+// optIn sets window.__TRACKER_TEST__, without which an automated browser
+// sends no beacon.
+async function visit(path, act, opts = { viewport: { width: 1280, height: 800 } }, init = null, optIn = true) {
   const ctx = await browser.newContext(opts);
+  if (optIn) await ctx.addInitScript(() => { window.__TRACKER_TEST__ = true; });
   const page = await ctx.newPage();
   if (init) await page.addInitScript(init);
   const from = beacons.length;
@@ -173,16 +178,22 @@ try {
   if (clicks(real) !== 1) fail(`mouse click: ${clicks(real)} click beacon(s), want 1`);
   else console.log("ok   mouse click: one click beacon");
 
-  // 8. navigator.webdriver on session_start.
-  const start = (bs) => bs.find((b) => b.get("e") === "session_start");
-  const driven = start(await visit("/long.html", async () => {}));
-  if (!driven || driven.get("wd") !== "1") fail(`webdriver: session_start wd=${driven && driven.get("wd")}, want 1`);
-  else console.log("ok   webdriver: session_start wd=1");
-  const person = start(await visit("/long.html", async () => {}, undefined, () => {
+  // 8. navigator.webdriver: silent without the opt-in, wd=1 on every
+  // beacon with it, no wd for a person's browser.
+  const silent = await visit("/long.html", async (p) => { await p.click("#cta"); }, undefined, null, false);
+  if (silent.length) fail(`webdriver, no opt-in: ${silent.length} beacon(s) (${silent.map((b) => b.get("e")).join(",")}), want none`);
+  else console.log("ok   webdriver, no opt-in: no beacon");
+  const driven = await visit("/long.html", async (p) => { await p.click("#cta"); });
+  const unmarked = driven.filter((b) => b.get("wd") !== "1").map((b) => b.get("e"));
+  if (!driven.some((b) => b.get("e") === "session_start")) fail("webdriver, opt-in: no session_start beacon");
+  else if (unmarked.length) fail(`webdriver, opt-in: beacons without wd=1: ${unmarked.join(",")}`);
+  else console.log(`ok   webdriver, opt-in: all ${driven.length} beacons carry wd=1`);
+  const person = await visit("/long.html", async () => {}, undefined, () => {
     Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false, configurable: true });
-  }));
-  if (!person || person.has("wd")) fail(`no webdriver: session_start wd=${person && person.get("wd")}, want none`);
-  else console.log("ok   no webdriver: session_start has no wd");
+  }, false);
+  if (!person.some((b) => b.get("e") === "session_start")) fail("no webdriver: no session_start beacon");
+  else if (person.some((b) => b.has("wd"))) fail("no webdriver: a beacon carries wd, want none");
+  else console.log("ok   no webdriver: beacons go out, none carries wd");
 } finally {
   await browser.close();
   server.close();

@@ -124,7 +124,7 @@ def transform(spark, inputs: dict[str, DataFrame]) -> dict[str, DataFrame]:
         .withColumn("viewport", F.expr(
             "CASE WHEN q['e'] = 'session_start' AND nullif(q['vw'], '') IS NOT NULL "
             "AND nullif(q['vh'], '') IS NOT NULL THEN concat(q['vw'], 'x', q['vh']) END"))
-        # wd=1 on session_start: the browser reports navigator.webdriver.
+        # wd=1: the browser reports navigator.webdriver (an opted-in test run).
         .withColumn("webdriver", F.expr("nullif(q['wd'], '')")),
         ua="_c10", ip="_c4", session="sid", event="e", viewport="viewport", webdriver="webdriver",
     ).drop("viewport", "webdriver")
@@ -301,7 +301,7 @@ A new site's first visitors are mostly not people. On the launch day of one site
 - `is_bot`: `bot_name` is not empty. The human numbers filter on it, as `daily` does; the bot rows stay for the crawler story.
 - `is_datacenter`: the client IP is in a hosting or cloud range. The IP itself is read for the check and never kept.
 
-The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version), agents that name no browser engine, a forged old Edge (`Edge/<n>` beside Chrome newer than 70: EdgeHTML ended at Chrome/70), and a Chrome version with two parts (`Chrome/131.0`: every Chromium browser writes four). With `webdriver=`, a session whose browser reported `navigator.webdriver` (the tracker's `wd=1` on `session_start`, set by WebDriver, Playwright and Puppeteer) is a headless browser. These are bots from any IP.
+The user-agent rules catch named crawlers, automation that names itself (headless, Playwright, Puppeteer, Selenium), Playwright's iPhone descriptors (a Safari version that no real iPhone sends with that iOS version), agents that name no browser engine, a forged old Edge (`Edge/<n>` beside Chrome newer than 70: EdgeHTML ended at Chrome/70), and a Chrome version with two parts (`Chrome/131.0`: every Chromium browser writes four). With `webdriver=`, a session whose browser reported `navigator.webdriver` (set by WebDriver, Playwright and Puppeteer) is a headless browser. The tracker sends nothing for such a browser unless a test opts in with `window.__TRACKER_TEST__ = true`, and then every beacon carries `wd=1`, so the opted-in run is still no visitor. These are bots from any IP. So is a session that loaded no page (`no page load`): no `session_start`, no `pageview` and only `session_end`, `lcp`, `cls`, `view` or `displayed`, the beacons a page sends by itself as it closes. An app resumed after its session timed out sends its own events and stays a person.
 
 A datacenter IP alone is not a bot when the transform gives the session: consumer VPNs and corporate proxies leave from hosting ranges, and the people behind them are real. With `session=` and `event=` it needs a second signal: Chrome older than 100 on that hit, or a session that saw at most one page view and sent no `click`, `scroll` or `inp`, or, with `viewport=`, a session whose window is a headless driver's default (Puppeteer's 800x600, Playwright's 1280x720) whatever it did. That is why this recipe passes the session, event, viewport and webdriver columns. A person at home with a 1280x720 window stays a person: the size counts only from a datacenter IP. A site whose own events also mean a person was there passes them on:
 

@@ -74,10 +74,11 @@
 //   A 503 (Lambda throttling on a cold load) on a page makes the script load
 //   that page once more and say so; a failure that persists fails the run.
 //
-// Beacons: the page sends its /t.gif beacons with the iPhone 16 user agent
-// plus a "HeadlessChrome" token, so the traffic pipeline (events_typed.py,
-// AUTOMATION_INDICATORS) files the run as a bot and the human numbers on
-// /stats stay clean. The iPhone descriptor's own agent has no such token.
+// Beacons: Playwright sets navigator.webdriver, so the tracker sends none
+// (web-tracker/README.md, "Automated browsers") and the human numbers on
+// /stats stay clean. The user agent also carries a "HeadlessChrome" token,
+// for a tracker older than v2.34.4: the traffic pipeline (events_typed.py,
+// AUTOMATION_INDICATORS) files such a run as a bot.
 //
 // Shots: .shots/live/<page>.png (gitignored; emptied first), taken full
 // length. Exit status 1, with one line per failure, when a check fails.

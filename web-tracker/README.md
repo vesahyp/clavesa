@@ -37,15 +37,16 @@ Every event is a GET/`sendBeacon` to `/t.gif?…` with the data in the query
 string. The only state it keeps is a random id in `localStorage` (a 30-minute
 sliding session id in `sessionStorage`) — no cookies, no fingerprinting.
 
+A browser driven by automation (`navigator.webdriver` true: WebDriver,
+Playwright, Puppeteer) sends nothing: see [Automated browsers](#automated-browsers).
+
 Every beacon also carries `bl`, the browser's language (`navigator.language`,
 for example `fi-FI`). Clavesa's segments read it as the built-in **Browser
 language** visitor property, beside device and country, with no code in the
 site or its pipeline (ADR-040).
 
 - `session_start` — first hit of a 30-minute session, with referrer and
-  viewport, and `wd=1` when `navigator.webdriver` is true (a browser driven
-  by automation; clavesa_bots counts the session as a bot). Answers "where
-  did the visit begin", and only that.
+  viewport. Answers "where did the visit begin", and only that.
 - `pageview` — every page load. The path rides on every beacon, so this
   carries no fields of its own. Use it for "which pages were read";
   `session_start` is the landing page and the two are different questions.
@@ -113,10 +114,28 @@ whatever `TRACKER_CONFIG` says, and the site needs no code. In Playwright:
 await context.addInitScript(() => { window.__PRERENDER__ = true; });
 ```
 
-A run that tests the beacons themselves leaves the flag off and tags its user
-agent instead; the pipeline's bot classifier then files it as a headless
-browser (`extra_tokens` in the
-[cookbook recipe](../docs/cookbook/cloudfront-web-analytics.md#bots-and-scanners)).
+A Playwright, Puppeteer or WebDriver run needs no flag at all: see
+[Automated browsers](#automated-browsers).
+
+### Automated browsers
+
+When `navigator.webdriver` is true, the tracker is off on every site, as with
+`enabled: false`. Playwright, Puppeteer and WebDriver set it, so a screenshot
+run, a check or an end-to-end suite against the live site never arrives as a
+visit. This matters because Playwright's `devices["iPhone 16"]` sends the same
+user agent as a real iPhone 16, and a run from the office has a person's IP.
+
+A test that must prove the tracker works (an error reaches the tracker, a
+click sends its beacon) opts in before any page script:
+
+```js
+await context.addInitScript(() => { window.__TRACKER_TEST__ = true; });
+```
+
+Its beacons then go out, and every one carries `wd=1`. clavesa_bots
+(`flag_bots(webdriver=…)`) classes the whole session a headless browser, so
+an opted-in run that reaches the live site is still never counted as a
+visitor, even when the run closes before its `session_start` leaves.
 
 ### `sanitize`
 

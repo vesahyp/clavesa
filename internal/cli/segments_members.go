@@ -32,7 +32,9 @@ any other column but the user id), the last visit, and the visits
 the range match too: they come last, marked "no visit".
 
 The segment is JSON, or @file; with none, every known user is listed.
---csv writes the same CSV as Download CSV on the page.
+--csv writes the columns of Download CSV on the page. The page lists
+only the members with a visit, a page at a time, and its file holds at
+most 5,000 of them; this command lists every member.
 
 Examples:
   clavesa segments members --source map-events --days 30 \
@@ -70,13 +72,14 @@ Examples:
 			switch {
 			case jsonOut:
 				return printJSON(os.Stdout, struct {
-					Range   segments.Range         `json:"range"`
-					Members *segments.EventMembers `json:"members"`
-				}{res.Range, m})
+					Range       segments.Range         `json:"range"`
+					SignInStart string                 `json:"sign_in_start,omitempty"`
+					Members     *segments.EventMembers `json:"members"`
+				}{res.Range, res.SignInStart, m})
 			case csvOut:
 				return WriteMembersCSV(os.Stdout, m)
 			}
-			fmt.Printf("%s to %s: %d members, %d with no visit in the range\n", res.Range.Start, res.Range.End, len(m.Rows), res.Segments[0].NoVisit)
+			fmt.Printf("%s to %s: %d members, %d %s\n", res.Range.Start, res.Range.End, len(m.Rows), res.Segments[0].NoVisit, res.NoVisitMeaning())
 			tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			for _, c := range m.Columns {
 				fmt.Fprintf(tw, "%s\t", c)

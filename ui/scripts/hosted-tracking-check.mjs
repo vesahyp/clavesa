@@ -25,7 +25,8 @@
 //
 // LIVE_URL=https://ui.clavesa.dev: checks 1 and 4 against the deployed
 // site instead (the beacon goes to CloudFront and lands in its access log;
-// headless Chromium's user agent makes the pipeline file it as a bot).
+// its wd=1, from the window.__TRACKER_TEST__ opt-in, makes the pipeline
+// file the session as a bot).
 //
 // Exit status 1 when a check fails.
 
@@ -119,6 +120,10 @@ function layOut() {
  * (as parsed query params). */
 async function visit(browser, url, { plantSession = false, prerender = false, settle = 1500 } = {}) {
   const ctx = await browser.newContext();
+  // Playwright sets navigator.webdriver, so the tracker sends nothing unless
+  // the test opts in; every beacon then carries wd=1 and the pipeline files
+  // the session as a headless browser. __PRERENDER__ still wins over it.
+  await ctx.addInitScript(() => { window.__TRACKER_TEST__ = true; });
   if (prerender) await ctx.addInitScript(() => { window.__PRERENDER__ = true; });
   if (plantSession) {
     await ctx.addInitScript(

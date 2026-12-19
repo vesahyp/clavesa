@@ -145,6 +145,25 @@ class FlagBotsSpark(unittest.TestCase):
         with self.assertRaises(ValueError):
             cb.flag_bots(df, session="sid", event="e", webdriver="nope")
 
+    def test_a_session_that_loaded_no_page_is_no_visit(self):
+        # kirja.tienoo.com 2026-12-18: a Playwright check's lcp and cls
+        # escaped as its context closed, with no session_start or pageview.
+        # A resumed app sends its own events and stays a person; so does an
+        # old tracker's session that has session_start but no pageview.
+        rows = [
+            ("leak", "lcp"), ("leak", "cls"),
+            ("closed", "session_end"), ("closed", "view"), ("closed", "displayed"),
+            ("resumed", "tab"), ("resumed", "cls"),
+            ("tapped", "click"), ("tapped", "session_end"),
+            ("old", "session_start"), ("old", "lcp"),
+            ("me", "session_start"), ("me", "pageview"),
+        ]
+        df = self.spark.createDataFrame([(s, e, HOME, CHROME) for s, e in rows],
+                                        "sid string, e string, c_ip string, ua string")
+        out = cb.flag_bots(df, session="sid", event="e").collect()
+        self.assertEqual({r["sid"] for r in out if r["is_bot"]}, {"leak", "closed"})
+        self.assertTrue(all(r["bot_name"] == "no page load" for r in out if r["sid"] in ("leak", "closed")))
+
     def test_email_click_is_no_interaction(self):
         # The tracker sends email_click at init on ?em=, with no input: a
         # scanner that fetches a campaign link sends it too (review of the

@@ -351,8 +351,14 @@ export interface EventQueryBody {
   next?: boolean;
   /** Ask for the values of one event's properties, each counted as the first segment with it. */
   values?: { name: string };
-  /** Ask for the member list of the first segment (scope people, ADR-042). */
+  /** Ask for the member list of the first segment (scope people, ADR-042):
+   * one page of the members with a visit; the no-visit accounts are a count. */
   members?: boolean;
+  /** "visits" (default), "last_visit" or a user store column; "-" in front: largest first. */
+  members_sort?: string;
+  /** The page, from 0, of members_limit rows (default 50, at most 5,000). */
+  members_page?: number;
+  members_limit?: number;
   segments: EventSegment[];
 }
 
@@ -400,9 +406,13 @@ const MembersZ = z.object({
     )
     .nullish()
     .transform((v) => v ?? []),
-  /** All members, also the ones a truncated list leaves out. */
+  /** All members, also the ones not on this page. */
   visited: z.number().optional(),
   no_visit: z.number().optional(),
+  /** The place of rows[0] among the members with a visit, and the order. */
+  offset: z.number().default(0),
+  sort: z.string().default("-visits"),
+  /** The page ends early to keep the answer under its size limit. */
   truncated: z.boolean().default(false),
 });
 export type EventMembers = z.infer<typeof MembersZ>;
@@ -464,6 +474,8 @@ export type EventValues = z.infer<typeof ValuesZ>;
 const EventQueryResponse = z.object({
   range: z.object({ start: z.string(), end: z.string(), min: z.string().default(""), max: z.string().default("") }),
   scope: z.string().default("visitors"),
+  /** Scope people: the day of the first sign-in in the data, "" when none (ADR-042, amended 2026-12-18). */
+  sign_in_start: z.string().default(""),
   total: Size,
   segments: z.array(Size).nullish().transform((v) => v ?? []),
   choices: z.object({
@@ -481,6 +493,11 @@ const EventQueryResponse = z.object({
   as_of: z.string().optional(),
 });
 export type EventQueryResponse = z.infer<typeof EventQueryResponse>;
+
+/** POST /segments/query with v 2, once (the member list's Download CSV). */
+export function queryEvents(body: EventQueryBody): Promise<EventQueryResponse> {
+  return call("/segments/query", EventQueryResponse, body);
+}
 
 /** POST /segments/query with v 2; the last answer stays while the next runs. */
 export function useEventQuery(body: EventQueryBody | null) {

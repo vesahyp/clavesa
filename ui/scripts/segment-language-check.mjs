@@ -115,6 +115,8 @@ try {
     for (let i = 0; i < count; i++) {
       n++;
       const ctx = await browser.newContext({ locale, userAgent: UA, viewport: { width: 1280, height: 800 } });
+      // The tracker is silent under navigator.webdriver unless the test opts in.
+      await ctx.addInitScript(() => { window.__TRACKER_TEST__ = true; });
       const page = await ctx.newPage();
       for (const p of PAGES) {
         await page.goto(`http://127.0.0.1:${port}${p}`, { waitUntil: "load" });

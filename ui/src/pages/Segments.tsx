@@ -18,6 +18,7 @@ import { Breakdown } from "@/components/segments/Breakdown";
 import { ChartNotes } from "@/components/segments/ChartNotes";
 import { DataChoice } from "@/components/segments/DataChoice";
 import { MemberList } from "@/components/segments/MemberList";
+import { noVisitText } from "@/components/segments/noVisit";
 import { SegmentChart } from "@/components/segments/SegmentChart";
 import { ConditionChips } from "@/components/segments/ConditionChips";
 import { StepColumn } from "@/components/segments/StepColumn";
@@ -102,13 +103,13 @@ export function Segments() {
   const body = useMemo(() => (key ? (JSON.parse(key) as EventQueryBody) : null), [key]);
   const q = useEventQuery(body);
   const data = q.data;
-  // Scope people: the member list of segment A (ADR-042), its own query
-  // so the size and the chart do not wait for it.
+  // Scope people: the member list of segment A (ADR-042). MemberList
+  // runs its own query, a page at a time, so the size and the chart do
+  // not wait for it.
   const membersBody = useMemo<EventQueryBody | null>(
     () => (body && body.scope === "people" ? { v: 2, source: body.source, days: body.days, scope: "people", members: true, segments: [body.segments[0]] } : null),
     [body],
   );
-  const mq = useEventQuery(membersBody);
   // The values to choose from stay while a new answer loads or fails.
   const [choices, setChoices] = useState<EventChoicesT | undefined>(undefined);
   useEffect(() => {
@@ -244,16 +245,7 @@ export function Segments() {
           />
         )}
 
-        {people && (
-          <MemberList
-            members={mq.data?.segments[0]?.members}
-            loading={mq.isPending}
-            stale={mq.isPlaceholderData || mq.data?.scope !== "people"}
-            cli={`clavesa segments members --source ${source.slug} --start ${mq.data?.range.start ?? ""} --end ${mq.data?.range.end ?? ""} --segment '${JSON.stringify(a)}' --csv`}
-            filename={`members-${source.slug}-${mq.data?.range.start ?? ""}-${mq.data?.range.end ?? ""}.csv`}
-          />
-        )}
-        {mq.isError && <ErrorLine text={mq.error instanceof Error ? mq.error.message : String(mq.error)} />}
+        {people && membersBody && <MemberList body={membersBody} />}
 
         <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base pointer-fine:text-sm">
           <input
@@ -330,8 +322,8 @@ function Summary({
         <Skeleton className="h-12 w-full" />
       ) : compare && data.segments[1] ? (
         <div className="space-y-1">
-          <Line label="A" color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? 0} total={data.total.visitors} noVisit={data.segments[0]?.no_visit} testId="segments-size-a" />
-          <Line label="B" color={COLOR_B} seg={b} people={people} n={data.segments[1].visitors} total={data.total.visitors} noVisit={data.segments[1].no_visit} testId="segments-size-b" />
+          <Line label="A" color={COLOR_A} seg={a} people={people} n={data.segments[0]?.visitors ?? 0} total={data.total.visitors} noVisit={data.segments[0]?.no_visit} signInStart={data.sign_in_start} rangeStart={data.range.start} testId="segments-size-a" />
+          <Line label="B" color={COLOR_B} seg={b} people={people} n={data.segments[1].visitors} total={data.total.visitors} noVisit={data.segments[1].no_visit} signInStart={data.sign_in_start} rangeStart={data.range.start} testId="segments-size-b" />
         </div>
       ) : (
         <Line
@@ -341,6 +333,8 @@ function Summary({
           n={data.segments[0]?.visitors ?? data.total.visitors}
           total={data.total.visitors}
           noVisit={data.segments[0] ? data.segments[0].no_visit : data.total.no_visit}
+          signInStart={data.sign_in_start}
+          rangeStart={data.range.start}
           testId="segments-size-a"
         />
       )}
@@ -357,6 +351,8 @@ function Line({
   testId,
   people,
   noVisit = 0,
+  signInStart,
+  rangeStart,
 }: {
   label?: string;
   color: string;
@@ -368,6 +364,8 @@ function Line({
   /** Users of the app's user store that match but have no visit in the
    * range (scope people, ADR-041): shown apart, never in n or total. */
   noVisit?: number;
+  signInStart?: string;
+  rangeStart?: string;
 }) {
   const narrowed = seg.conditions.length > 0;
   return (
@@ -391,7 +389,7 @@ function Line({
       </p>
       {people && noVisit > 0 && (
         <p data-testid={`${testId}-no-visit`} className="text-sm text-muted-foreground pointer-fine:text-xs">
-          Not counted: {count(noVisit)} {narrowed ? "matching " : ""}{noVisit === 1 ? "account" : "accounts"} with no visit in this range
+          Not counted: {noVisitText(noVisit, signInStart, rangeStart, narrowed)}
         </p>
       )}
     </>

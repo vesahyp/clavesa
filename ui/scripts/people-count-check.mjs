@@ -64,6 +64,9 @@ const fail = (m) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const num = (t) => Number(String(t).replace(/[^\d]/g, ""));
+// The count of a "Not counted: N ... accounts ..." line: its first number,
+// since the line can carry a day ("not seen signed in since 2026-12-13").
+const firstNum = (t) => Number((String(t).match(/\d[\d,]*/) ?? [""])[0].replace(/,/g, "") || NaN);
 
 // One workspace's server: its API at /api, its pages at the root.
 async function singleUI() {
@@ -182,7 +185,7 @@ try {
   if (people !== ap.total.visitors) fail(`page: ${people} people, the API says ${ap.total.visitors}`);
   if (!(people <= visitors)) fail(`page: ${people} people > ${visitors} visitors`);
   const wantIdle = ap.total.no_visit ?? 0;
-  if (wantIdle > 0 && num(idleText) !== wantIdle) fail(`page: no-visit line "${idleText}", want ${wantIdle} accounts`);
+  if (wantIdle > 0 && firstNum(idleText) !== wantIdle) fail(`page: no-visit line "${idleText}", want ${wantIdle} accounts`);
   if (wantIdle === 0 && idleText) fail(`page: no-visit line "${idleText}" with no account to show`);
 
   // The segment ADR-041 is for: Plan is paid, Not signed in. Its people
@@ -222,7 +225,7 @@ try {
     console.log(`page, plan is ${PLAN} and not signed in: ${n} people, "${qText}"`);
     if (n !== aq.visitors) fail(`page quiet: ${n} people, the API says ${aq.visitors}`);
     const want = aq.no_visit ?? 0;
-    if (want > 0 && !(num(qText) === want && /matching/.test(qText))) fail(`page quiet: no-visit line "${qText}", want "Not counted: ${want} matching ..."`);
+    if (want > 0 && !(firstNum(qText) === want && /matching/.test(qText))) fail(`page quiet: no-visit line "${qText}", want "Not counted: ${want} matching ..."`);
     if (want === 0 && qText) fail(`page quiet: no-visit line "${qText}" with no account to show`);
   } else {
     console.log(`plan ${PLAN} is no choice here: the segment part is skipped`);

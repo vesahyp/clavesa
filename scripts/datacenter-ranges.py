@@ -7,6 +7,9 @@ DigitalOcean and the hosting long tail), the list ecarbrowser has used since
 2026-06. The CIDRs are merged into sorted "start end" integer ranges, so the
 lookup in the runner is one bisect with the standard library only.
 
+EXTRA_CIDRS adds hosting ranges the X4BNet list does not hold, each with
+its source (the registry's whois) in a comment.
+
 Apple's iCloud Private Relay egress ranges are cut out. Relay runs on
 Akamai, Cloudflare and Fastly, so the X4BNet list holds about half of
 Apple's egress prefixes (22011 of 41855 on 2026-12-16), and every Safari
@@ -29,6 +32,14 @@ from pathlib import Path
 SOURCE_URL = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/datacenter/ipv4.txt"
 APPLE_RELAY_URL = "https://mask-api.icloud.com/egress-ip-ranges.csv"
 MAX_COVERAGE = 0.15
+# Hosting ranges the X4BNet list misses. One line each, with its source.
+EXTRA_CIDRS = (
+    # EGIHosting (ARIN OrgId EGNL-1, NetName EGN-23,
+    # https://rdap.arin.net/registry/ip/172.120.0.0). A passive Chrome
+    # session from 172.120.244.33 counted as a visitor on kirja.tienoo.com
+    # on 2026-12-19.
+    "172.120.0.0/15",
+)
 OUT = Path(__file__).resolve().parents[1] / "runner" / "clavesa_bots_ranges_v4.txt"
 
 
@@ -89,7 +100,7 @@ def check(merged) -> str:
 
 def main() -> int:
     lines = [ln for ln in fetch(SOURCE_URL).splitlines() if ln.strip() and not ln.startswith("#")]
-    ranges = v4_ranges(lines)
+    ranges = v4_ranges(lines) + v4_ranges(EXTRA_CIDRS)
     # egress-ip-ranges.csv: prefix,country,region,city per line.
     relay_cidrs = v4_ranges(ln.split(",", 1)[0] for ln in fetch(APPLE_RELAY_URL).splitlines())
     if len(relay_cidrs) < 10000:
@@ -103,7 +114,8 @@ def main() -> int:
         print(f"{why} from {SOURCE_URL}: refusing to write", file=sys.stderr)
         return 1
     body = "".join(f"{s} {e}\n" for s, e in merged)
-    OUT.write_text(f"# Generated {date.today().isoformat()} from {SOURCE_URL} minus {APPLE_RELAY_URL}\n{body}")
+    OUT.write_text(f"# Generated {date.today().isoformat()} from {SOURCE_URL} plus EXTRA_CIDRS "
+                   f"(scripts/datacenter-ranges.py) minus {APPLE_RELAY_URL}\n{body}")
     covered = sum(e - s + 1 for s, e in merged)
     print(f"wrote {len(merged)} ranges ({len(ranges)} CIDRs, {len(relay_cidrs)} Apple relay prefixes cut, "
           f"{covered / 2**32:.1%} of IPv4) to {OUT}")
