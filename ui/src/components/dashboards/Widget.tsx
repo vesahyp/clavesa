@@ -91,6 +91,8 @@ interface WidgetProps {
   inGrid?: boolean;
   /** Place in reading order: the cards rise one after another. */
   order?: number;
+  /** Another workspace's API base (the home page headlines, ADR-045). */
+  apiBase?: string;
 }
 
 // Widget types we actually know how to render. Unknown types skip the
@@ -107,7 +109,7 @@ const KNOWN_TYPES = new Set([
   "world_map",
 ]);
 
-export function Widget({ widget, sql, dir, params, inGrid = false, order = 0 }: WidgetProps) {
+export function Widget({ widget, sql, dir, params, inGrid = false, order = 0, apiBase }: WidgetProps) {
   // The card, so a chart can ask whether it is on screen (useChartMotion).
   const cardRef = useRef<HTMLDivElement>(null);
   const inView = useCallback(() => inViewport(cardRef.current), []);
@@ -118,7 +120,7 @@ export function Widget({ widget, sql, dir, params, inGrid = false, order = 0 }: 
   // useDashboardQuery's `enabled` gate keeps the request from firing for
   // unknown types / unresolved datasets. The hook still returns
   // `data === undefined` so the shell renders the hint.
-  const query = useDashboardQuery(known && sql ? sql : "", dir, params);
+  const query = useDashboardQuery(known && sql ? sql : "", dir, params, apiBase);
   const data = query.data;
   const isEmpty = !!data && data.rows.length === 0;
   // For unknown types we skip the loading/empty states and go straight

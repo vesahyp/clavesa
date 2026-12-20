@@ -25,6 +25,7 @@ Visual ETL for Terraform pipelines
 | [`clavesa dashboards`](clavesa_dashboards.md) | List, inspect, render, and author workspace dashboards |
 | &nbsp;&nbsp;[`clavesa dashboards apply`](clavesa_dashboards_apply.md) | Create or replace a dashboard from a JSON spec file |
 | &nbsp;&nbsp;[`clavesa dashboards delete`](clavesa_dashboards_delete.md) | Delete a dashboard |
+| &nbsp;&nbsp;[`clavesa dashboards headlines`](clavesa_dashboards_headlines.md) | List the headline widgets the workspace shows on the home page |
 | &nbsp;&nbsp;[`clavesa dashboards list`](clavesa_dashboards_list.md) | List dashboards |
 | &nbsp;&nbsp;[`clavesa dashboards render`](clavesa_dashboards_render.md) | Execute every widget's dataset and print the results |
 | &nbsp;&nbsp;[`clavesa dashboards show`](clavesa_dashboards_show.md) | Show a dashboard's datasets and widgets |

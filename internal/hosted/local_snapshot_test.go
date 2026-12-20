@@ -115,3 +115,45 @@ func TestLocalSnapshotHidesUnpublishedDashboards(t *testing.T) {
 		}
 	}
 }
+
+// TestLocalSnapshotHeadlines (ADR-045): with published widget results,
+// GET /dashboards/headlines reaches the workspace mux and lists the marked
+// widgets from the published specs; with none published it is an empty
+// list, as GET /dashboards is (no 403 for every home page view to log).
+func TestLocalSnapshotHeadlines(t *testing.T) {
+	spec := `{"slug":"traffic","title":"Traffic","datasets":[{"name":"views","dir":"traffic","sql":"SELECT day, n FROM daily"}],` +
+		`"widgets":[{"id":"w1","type":"line","title":"Per day","dataset":"views","x_field":"day","y_field":"n","headline":true,"layout":{"x":0,"y":0,"w":6,"h":3}}]}`
+	sum := service.WorkspaceSummary{
+		Name: "site-traffic", Kind: "local",
+		Drill: &service.SummaryDrill{
+			Version:   service.DrillVersion,
+			Tree:      map[string]string{"clavesa.json": `{"name":"site-traffic","cloud":"aws","version":1}`, ".clavesa/dashboards/traffic.json": spec},
+			Pipelines: map[string]service.PipelineDrill{},
+			Snapshot: &service.DrillSnapshot{
+				At: "2026-11-17T04:00:00Z",
+				Widgets: map[string]*observability.QueryResult{
+					service.DashboardWidgetKey("traffic", "SELECT day, n FROM daily"): {Columns: []observability.SampleTableColumn{{Name: "day"}, {Name: "n"}}, Rows: [][]string{{"2026-11-16", "7"}}},
+				},
+			},
+		},
+	}
+	open := func() func(string) (int, string) {
+		body, _ := json.Marshal(sum)
+		ws, _, err := OpenLocal(context.Background(), filepath.Join(t.TempDir(), "site-traffic"), Entry{Name: "site-traffic", Kind: KindLocal}, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(path string) (int, string) {
+			w := httptest.NewRecorder()
+			ws.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			return w.Code, w.Body.String()
+		}
+	}
+	if c, b := open()("/dashboards/headlines"); c != 200 || !strings.Contains(b, `"headlines"`) || !strings.Contains(b, `"w1"`) || !strings.Contains(b, `"dashboard":"traffic"`) {
+		t.Errorf("published: %d %s", c, b)
+	}
+	sum.Drill.Snapshot = nil
+	if c, b := open()("/dashboards/headlines"); c != http.StatusOK || strings.TrimSpace(b) != `{"headlines":[]}` {
+		t.Errorf("nothing published: %d %s, want 200 and an empty list", c, b)
+	}
+}

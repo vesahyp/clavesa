@@ -385,3 +385,30 @@ func TestDashboardQueryDeployedSQLOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestDashboardsHeadlinesRoute: the headlines route wins over {slug}, lists
+// what the wired func returns, and answers an empty list when unwired.
+func TestDashboardsHeadlinesRoute(t *testing.T) {
+	store := newFakeStore()
+	h := api.NewDashboardsHandler(store).WithHeadlines(func(context.Context) ([]api.DashboardHeadline, error) {
+		return []api.DashboardHeadline{{Dashboard: "d", Widget: api.DashboardWidget{ID: "w", Headline: true}}}, nil
+	})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/dashboards/headlines", nil))
+	var got api.DashboardHeadlinesResponse
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil || rr.Code != 200 {
+		t.Fatalf("status %d err %v body %s", rr.Code, err, rr.Body.String())
+	}
+	if len(got.Headlines) != 1 || got.Headlines[0].Widget.ID != "w" || !got.Headlines[0].Widget.Headline {
+		t.Fatalf("headlines = %+v", got.Headlines)
+	}
+
+	rr = httptest.NewRecorder()
+	mux2 := newDashboardsMux(t, store, nil)
+	mux2.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/dashboards/headlines", nil))
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"headlines":[]`) {
+		t.Fatalf("unwired = %d %s", rr.Code, rr.Body.String())
+	}
+}

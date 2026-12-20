@@ -289,7 +289,7 @@ async function buildPages(tok) {
   const dash = `/w/${ws}/pipelines/dashboard?dir=${encodeURIComponent(pipeline)}`;
   // Taps from the start page (never a typed URL): each page lists the
   // selectors a person taps, in order, from https://<site>/.
-  const toWs = [`a[data-testid="workspace-card"][data-slug="${ws}"]`];
+  const toWs = [`a[data-testid="workspace-card-main"][data-slug="${ws}"]`];
   // The pipeline card links by its dir (WorkspaceHome), which is what
   // `pipeline` holds; its aria-label carries the name, which can differ.
   const toPipeline = [...toWs, `a[href$="/pipelines/dashboard?dir=${encodeURIComponent(pipeline)}"]`];

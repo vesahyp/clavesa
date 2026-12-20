@@ -12,6 +12,23 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.6] — 2026-12-20
+
+### Added
+
+- **Headlines** (ADR-045): a dashboard widget takes `"headline": true`. The Workspaces page (the hosted home page and `clavesa ui --workspaces`) and each workspace's overview draw a workspace's headline widgets, the first four, charts first; a tap opens the dashboard. New `GET /dashboards/headlines` and `clavesa dashboards headlines [--json]`. The slug `headlines` is no longer valid for a dashboard.
+- Search Console recipe: "One domain property, several sites", each site's workspace reads the domain property and keeps its own host's rows in SQL.
+- Hosted UI: `make hosted-ws-check WS=<name>` opens one workspace on the deployed site as an admin on an iPhone 16; `make hosted-home-check` checks the home page and its headlines as an admin and as a viewer of some workspaces only.
+
+### Changed
+
+- The hosted snapshot of a local workspace runs the datasets of headline widgets first, and its time budget is 180 s (was 60 s). A site workspace with three dashboards over two pipelines ran out at 60 s and left headline datasets out (ADR-036, update 2026-12-20).
+
+### Fixed
+
+- The hosted UI answers `GET /dashboards/headlines` of a local workspace that publishes no dashboard results with an empty list, not 403.
+- Docs: the Search Console recipe has the two steps that put a local workspace on the hosted UI (the registry entry and `workspace hosted enable --snapshot`). Without them the hosted UI did not list the workspace.
+
 ## [v2.34.5] — 2026-12-19
 
 ### Added

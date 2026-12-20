@@ -94,3 +94,13 @@ decide what a viewer reads of a cloud workspace.
 A local workspace with `--snapshot` now publishes its widget results. A
 local workspace whose snapshot holds no widget result lists no dashboards
 on the hosted site, and a link to one shows a notice.
+
+## Update 2026-12-20 (ADR-045 headlines)
+
+The snapshot budget is 180 s, up from 60. With per-site Search Console
+rows (ADR-045), a site workspace has three dashboards over two pipelines,
+and at 60 s its snapshot left two headline datasets out on every publish
+(tennis-traffic, kuuntele-traffic). The datasets of headline widgets now
+run first, across all dashboards, so a snapshot that still runs out
+leaves out the others. The nightly run takes up to 2 minutes longer per
+such workspace.

@@ -167,6 +167,7 @@ func registerWorkspaceRoutes(d WorkspaceDeps, r httputil.Router) {
 	// Dashboards: CRUD against the `dashboards` system Delta table; the
 	// widget-SQL query rides the same Service.Query seam as /data/query.
 	dashboardsHandler := api.NewDashboardsHandler(dashboardStoreBridge{svc: svc}).
+		WithHeadlines(dashboardStoreBridge{svc: svc}.Headlines).
 		WithQueryService(func(ctx context.Context, sql, dir string, maxRows int) (*observability.QueryResult, error) {
 			return svc.Query(ctx, sql, tuiservice.QueryOptions{Dir: dir, MaxRows: maxRows})
 		})

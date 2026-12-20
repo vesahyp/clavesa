@@ -12,6 +12,7 @@ Examples:
   clavesa dashboards list
   clavesa dashboards show pipeline-runs-demo
   clavesa dashboards render pipeline-runs-demo --json
+  clavesa dashboards headlines
   clavesa dashboards apply revenue.json
   clavesa dashboards delete revenue
 
@@ -32,6 +33,7 @@ clavesa dashboards
 
 - [clavesa dashboards apply](clavesa_dashboards_apply.md) — Create or replace a dashboard from a JSON spec file
 - [clavesa dashboards delete](clavesa_dashboards_delete.md) — Delete a dashboard
+- [clavesa dashboards headlines](clavesa_dashboards_headlines.md) — List the headline widgets the workspace shows on the home page
 - [clavesa dashboards list](clavesa_dashboards_list.md) — List dashboards
 - [clavesa dashboards render](clavesa_dashboards_render.md) — Execute every widget's dataset and print the results
 - [clavesa dashboards show](clavesa_dashboards_show.md) — Show a dashboard's datasets and widgets

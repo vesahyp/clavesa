@@ -64,6 +64,25 @@ Never add rows of different grains together: a sum over the whole table counts e
 
 Columns: `date` (DATE), `grain`, `query`, `page`, `country` (ISO 3166-1 alpha-3, lowercase, as Google sends it), `device`, `clicks`, `impressions`, `ctr`, `position`, `search_type` (`web` by default).
 
+## One domain property, several sites
+
+A domain property (`sc-domain:example.com`) holds every host under the domain, with the full history since you verified the domain. A property per host (`https://shop.example.com/`) starts only on the day you add it. To give each site its own search data with the longer history, read the domain property in each site's workspace and keep the rows of that site's host in SQL:
+
+```bash
+cd shop-workspace
+bin/clavesa credential add gsc --kind google-oauth --secret arn:aws:secretsmanager:...   # the same secret as the first workspace
+bin/clavesa source add search --kind search-console --site-url sc-domain:example.com --credentials gsc
+bin/clavesa pipeline create search
+bin/clavesa node add search --type transform --name search_console
+bin/clavesa source attach search search --to search_console --as gsc
+bin/clavesa node edit search search_console --set "sql=SELECT * FROM gsc WHERE grain IN ('page', 'query') AND parse_url(page, 'HOST') = 'shop.example.com'"
+bin/clavesa node edit search search_console --output-mode append
+```
+
+Only the `page` and `query` grains carry a page, so only they split by host. In this table the totals of the site are the `page` grain (counted by page, see above), and the top queries are the `query` grain. The `site`, `country` and `device` grains are totals of the whole property and are left out. Each workspace imports the property once a day, which costs nothing, and its first run reads the 16 months the API keeps.
+
+For `sc-domain:tienoo.com` on 2026-12-20, the page grain split as tienoo.com 438 clicks and 19,934 impressions (from 2026-08-19), tennis.tienoo.com 50 and 8,475 (from 2026-11-17), oma.tienoo.com 9 and 174, radio.tienoo.com 0 and 124, podbay.tienoo.com 1 and 20.
+
 ## The dashboard
 
 [`search-console/dashboard.json`](search-console/dashboard.json) is the template. Its SQL names the table `clavesa_cookbook__search.search_console`: replace `cookbook` with your workspace name (the part after `clavesa_`), then apply it:
@@ -76,6 +95,20 @@ bin/clavesa ui
 ```
 
 Open `/dashboards/search-console`. A date range control (30 days by default) filters every chart. The queries are Spark and Trino portable ([ADR-022](../decisions/022-interactive-read-engine.md)), so the same file runs on Athena after you deploy.
+
+## On the phone: the hosted UI
+
+The data of this workspace is on your Mac (a local warehouse), so the hosted UI ([`hosted/README.md`](../../hosted/README.md), ADR-032) shows it only when each run publishes it. Two steps, once per workspace. Without them the hosted UI does not list the workspace at all.
+
+1. Register the name in the hosted UI's registry: add `{ name = "my-workspace", kind = "local" }` (the `name` in `clavesa.json`) to `hosted/infra/workspaces.tf` of the hosted deploy, then `make hosted-plan` and `make hosted-apply`. The apply changes the publisher role's IAM policy, so it needs credentials that may change IAM.
+2. On the Mac, turn on the publish, with the snapshot of the catalog and the dashboard results ([ADR-036](../decisions/036-local-warehouse-snapshots.md)):
+
+```bash
+bin/clavesa workspace hosted enable --url https://ui.example.com --kind local --snapshot
+bin/clavesa workspace summary --publish
+```
+
+From then on every `pipeline run search` ends by publishing. On the hosted site the workspace shows the pipeline, its runs and the Search Console dashboard as of the last run. Ad-hoc queries, the Sources page and table previews stay on the Mac (ADR-033). A viewer who is not in the Cognito group `all` needs the group of this workspace: `make hosted-viewer EMAIL=<address> WS=my-workspace`.
 
 ## Verify
 

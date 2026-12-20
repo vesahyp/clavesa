@@ -224,7 +224,7 @@ func toServiceDashboard(d api.Dashboard) tuiservice.Dashboard {
 			ID: x.ID, Type: x.Type, Title: x.Title, Dataset: x.Dataset,
 			ValueField: x.ValueField, XField: x.XField, YField: x.YField,
 			SeriesFields: x.SeriesFields, LineField: x.LineField, Horizontal: x.Horizontal,
-			RegionField: x.RegionField, TooltipField: x.TooltipField,
+			RegionField: x.RegionField, TooltipField: x.TooltipField, Headline: x.Headline,
 			Layout: tuiservice.DashboardWidgetLayout{X: x.Layout.X, Y: x.Layout.Y, W: x.Layout.W, H: x.Layout.H},
 		}
 	}
@@ -253,7 +253,7 @@ func toAPIDashboard(d tuiservice.Dashboard) api.Dashboard {
 			ID: x.ID, Type: x.Type, Title: x.Title, Dataset: x.Dataset,
 			ValueField: x.ValueField, XField: x.XField, YField: x.YField,
 			SeriesFields: x.SeriesFields, LineField: x.LineField, Horizontal: x.Horizontal,
-			RegionField: x.RegionField, TooltipField: x.TooltipField,
+			RegionField: x.RegionField, TooltipField: x.TooltipField, Headline: x.Headline,
 			Layout: api.DashboardWidgetLayout{X: x.Layout.X, Y: x.Layout.Y, W: x.Layout.W, H: x.Layout.H},
 		}
 	}
@@ -269,6 +269,28 @@ func toAPIDashboard(d tuiservice.Dashboard) api.Dashboard {
 		out.Segments = &api.DashboardSegments{Dataset: d.Segments.Dataset}
 	}
 	return out
+}
+
+// Headlines adapts Service.DashboardHeadlines onto api.HeadlinesFunc (ADR-045).
+func (b dashboardStoreBridge) Headlines(ctx context.Context) ([]api.DashboardHeadline, error) {
+	list, err := b.svc.DashboardHeadlines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.DashboardHeadline, len(list))
+	for i, h := range list {
+		// Reuse toAPIDashboard for the widget, dataset and control shapes.
+		d := toAPIDashboard(tuiservice.Dashboard{
+			Datasets: []tuiservice.DashboardDataset{h.Dataset},
+			Widgets:  []tuiservice.DashboardWidget{h.Widget},
+			Controls: h.Controls,
+		})
+		out[i] = api.DashboardHeadline{
+			Dashboard: h.Dashboard, DashboardTitle: h.DashboardTitle,
+			Widget: d.Widgets[0], Dataset: d.Datasets[0], Controls: d.Controls,
+		}
+	}
+	return out, nil
 }
 
 func (b dashboardStoreBridge) ListDashboards(ctx context.Context) ([]api.DashboardSummary, error) {

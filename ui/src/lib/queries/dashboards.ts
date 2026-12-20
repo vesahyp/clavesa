@@ -62,6 +62,8 @@ const DashboardWidget = z.object({
   region_field: z.string().optional().default(""),
   tooltip_field: z.string().optional().default(""),
   layout: DashboardWidgetLayout,
+  // ADR-045: the workspace picks this widget for its home page card.
+  headline: z.boolean().optional(),
 });
 export type DashboardWidget = z.infer<typeof DashboardWidget>;
 
@@ -180,6 +182,7 @@ export function useDashboardQuery(
   sql: string,
   dir: string,
   params?: Record<string, string>,
+  apiBase?: string,
 ) {
   // Cache key includes a stable string of the params so distinct
   // control selections cache distinctly. Object identity would defeat
@@ -188,12 +191,14 @@ export function useDashboardQuery(
   // cache key shape they had before.
   const paramsKey = paramsCacheKey(params);
   return useQuery({
-    queryKey: ["dashboards", "query", dir, sql, paramsKey],
+    // apiBase (another workspace's API, ADR-045) joins the key only when
+    // set, so the page's own key shape is unchanged.
+    queryKey: ["dashboards", "query", dir, sql, paramsKey, ...(apiBase ? [apiBase] : [])],
     enabled: Boolean(sql) && Boolean(dir),
     meta: { spark: true },
     staleTime: 5 * 60_000,
     retry: false,
-    queryFn: () => runDashboardQuery(dir, sql, params),
+    queryFn: () => runDashboardQuery(dir, sql, params, apiBase),
     // A control change (other params, same dataset) keeps the last result
     // on screen while the new one runs, so the chart moves from the old
     // values to the new ones instead of blinking through a skeleton.
@@ -230,6 +235,7 @@ export async function runDashboardQuery(
   dir: string,
   sql: string,
   params?: Record<string, string>,
+  apiBase?: string,
 ): Promise<DashboardQueryResult> {
   const body: { dir: string; sql: string; params?: Record<string, string> } = {
     dir,
@@ -243,6 +249,7 @@ export async function runDashboardQuery(
       method: "POST",
       body: JSON.stringify(body),
       errorLabel: "POST /dashboards/query",
+      apiBase,
     }),
   );
 }
@@ -312,5 +319,39 @@ export async function deleteDashboard(slug: string): Promise<void> {
   return requestVoid(`/dashboards/${encodeURIComponent(slug)}`, {
     method: "DELETE",
     errorLabel: `DELETE /dashboards/${slug}`,
+  });
+}
+
+// ADR-045: a widget a workspace marks as a headline, with its dashboard,
+// its dataset and the dashboard's controls.
+const DashboardHeadline = z.object({
+  dashboard: z.string(),
+  dashboard_title: z.string().optional().default(""),
+  widget: DashboardWidget,
+  dataset: DashboardDataset,
+  controls: z.array(DashboardControl).optional().default([]),
+});
+export type DashboardHeadline = z.infer<typeof DashboardHeadline>;
+
+const DashboardHeadlinesResponse = z.object({
+  headlines: z.array(DashboardHeadline).default([]),
+});
+
+/**
+ * GET <apiBase>/dashboards/headlines: the headline widgets of one
+ * workspace (the home page asks each workspace it lists, ADR-045).
+ */
+export function useDashboardHeadlines(apiBase: string) {
+  return useQuery({
+    queryKey: ["dashboards", "headlines", apiBase],
+    retry: false,
+    staleTime: 60_000,
+    queryFn: async () =>
+      (
+        await requestParsed("/dashboards/headlines", DashboardHeadlinesResponse, {
+          errorLabel: "GET /dashboards/headlines",
+          apiBase,
+        })
+      ).headlines,
   });
 }

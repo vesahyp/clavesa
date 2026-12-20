@@ -79,6 +79,13 @@ locals {
     # ecarbrowser.fi, with a segments source (ADR-037);
     # ecarbrowser docs/ideas/clavesa-traffic.md.
     { name = "ecarbrowser-traffic", kind = "local" },
+    # tienoo.com in Google Search Console, nightly on the main Mac (jeeves
+    # scripts/gsc-import; docs/cookbook/search-console.md).
+    { name = "gsc-tienoo", kind = "local" },
+    # tennis.tienoo.com and kirja.tienoo.com (tennis-courts and kuuntele
+    # analytics/clavesa), each with its own Search Console rows (ADR-045).
+    { name = "tennis-traffic", kind = "local" },
+    { name = "kuuntele-traffic", kind = "local" },
   ]
 
   # Only cloud workspaces send events, so only their accounts may put

@@ -107,7 +107,8 @@ func TestPerWorkspaceViewers(t *testing.T) {
 	}
 	// Every route of a workspace the viewer may not see, POST included.
 	for _, p := range []string{"/w/web-traffic/api/workspace/summary?live=1", "POST /w/web-traffic/api/dashboards/query",
-		"/w/web-traffic/api/segments/saved?source=x", "POST /w/web-traffic/api/segments/saved"} {
+		"/w/web-traffic/api/segments/saved?source=x", "POST /w/web-traffic/api/segments/saved",
+		"/w/web-traffic/api/dashboards/headlines"} {
 		if c, _ := call(smokeOnly, p); c != 404 {
 			t.Errorf("ws-smoke2 %s: %d, want 404", p, c)
 		}
@@ -125,7 +126,8 @@ func TestPerWorkspaceViewers(t *testing.T) {
 		t.Errorf("ws-web-traffic opens web-traffic: %d", c)
 	}
 	for _, p := range []string{"/w/smoke2/api/pipelines", "/w/smoke2/api/workspace/summary", "POST /w/smoke2/api/dashboards/query",
-		"/w/smoke2/api/segments/saved?source=x", "POST /w/smoke2/api/segments/saved", "/api/stats"} {
+		"/w/smoke2/api/segments/saved?source=x", "POST /w/smoke2/api/segments/saved", "/api/stats",
+		"/w/smoke2/api/dashboards/headlines"} {
 		if c, _ := call(wtOnly, p); c != 404 {
 			t.Errorf("ws-web-traffic %s: %d, want 404", p, c)
 		}

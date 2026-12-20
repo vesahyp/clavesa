@@ -79,6 +79,33 @@ func TestDrillSnapshotPublishesWidgets(t *testing.T) {
 	}
 }
 
+// ADR-045: the datasets of headline widgets run first, across dashboards,
+// so a snapshot that runs out of time leaves out the others.
+func TestDrillSnapshotHeadlinesFirst(t *testing.T) {
+	ws := snapshotWorkspace(t, `,"snapshot":true`)
+	// "zzz" sorts after "runs", so without the rule its dataset runs last.
+	spec := `{"slug":"zzz","title":"Z","datasets":[{"name":"plain","dir":"traffic","sql":"SELECT 1 AS plain_sql"},{"name":"head","dir":"traffic","sql":"SELECT 2 AS headline_sql"}],` +
+		`"widgets":[{"id":"h","type":"big_number","title":"H","dataset":"head","value_field":"x","headline":true,"layout":{"x":0,"y":0,"w":6,"h":2}},` +
+		`{"id":"p","type":"big_number","title":"P","dataset":"plain","value_field":"x","layout":{"x":6,"y":0,"w":6,"h":2}}]}`
+	if err := os.WriteFile(filepath.Join(ws, ".clavesa/dashboards/zzz.json"), []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc, local := snapshotService(ws, catalogWithPath(ws))
+	if snap := svc.drillSnapshot(context.Background(), time.Now()); snap == nil || len(snap.Widgets) != 3 {
+		t.Fatalf("snapshot: %+v", snap)
+	}
+	first := -1
+	for i, q := range local.querySQLs {
+		if strings.Contains(q, "_sql") || strings.Contains(q, "pipelines.runs") {
+			first = i
+			break
+		}
+	}
+	if first < 0 || !strings.Contains(local.querySQLs[first], "headline_sql") {
+		t.Errorf("first dataset query = %q, want the headline's; all: %q", local.querySQLs[max(first, 0)], local.querySQLs)
+	}
+}
+
 // Finding 3: the snapshot has its own time; a slow part is left out with
 // a note, and the publish still goes, with a live upload context.
 func TestDrillSnapshotBudget(t *testing.T) {

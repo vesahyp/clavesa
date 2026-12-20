@@ -31,12 +31,14 @@ Examples:
   clavesa dashboards list
   clavesa dashboards show pipeline-runs-demo
   clavesa dashboards render pipeline-runs-demo --json
+  clavesa dashboards headlines
   clavesa dashboards apply revenue.json
   clavesa dashboards delete revenue`,
 		RunE: requireSubcommand(),
 	}
 	cmd.AddCommand(
 		newDashboardsListCmd(),
+		newDashboardsHeadlinesCmd(),
 		newDashboardsShowCmd(),
 		newDashboardsRenderCmd(),
 		newDashboardsApplyCmd(),
@@ -72,6 +74,42 @@ func newDashboardsListCmd() *cobra.Command {
 				rows[i] = []string{d.Slug, d.Title}
 			}
 			printTable(os.Stdout, []string{"SLUG", "TITLE"}, rows)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "output as JSON")
+	return cmd
+}
+
+// newDashboardsHeadlinesCmd lists the widgets marked "headline": true
+// (ADR-045), the CLI half of GET /dashboards/headlines.
+func newDashboardsHeadlinesCmd() *cobra.Command {
+	var jsonOut bool
+	cmd := &cobra.Command{
+		Use:   "headlines",
+		Short: "List the headline widgets the workspace shows on the home page",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, _, err := newService(cmd)
+			if err != nil {
+				return err
+			}
+			list, err := svc.DashboardHeadlines(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if jsonOut {
+				return printJSON(os.Stdout, map[string]any{"headlines": list})
+			}
+			if len(list) == 0 {
+				fmt.Println(`No headline widgets. Mark a widget with "headline": true in its dashboard.`)
+				return nil
+			}
+			rows := make([][]string, len(list))
+			for i, h := range list {
+				rows[i] = []string{h.Dashboard, h.Widget.ID, h.Widget.Type, h.Widget.Title}
+			}
+			printTable(os.Stdout, []string{"DASHBOARD", "WIDGET", "TYPE", "TITLE"}, rows)
 			return nil
 		},
 	}

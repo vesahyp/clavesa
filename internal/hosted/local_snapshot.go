@@ -35,6 +35,11 @@ func snapshotRoutes(e Entry, snap *service.DrillSnapshot, next http.Handler) htt
 		case !published && r.URL.Path == "/dashboards" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 			httputil.WriteJSON(w, http.StatusOK, map[string][]struct{}{"dashboards": {}})
 			return
+		case !published && r.URL.Path == "/dashboards/headlines" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+			// No dashboard is listed, so none has a headline (ADR-045): an
+			// empty list, not a 403 that every home page view would log.
+			httputil.WriteJSON(w, http.StatusOK, map[string][]struct{}{"headlines": {}})
+			return
 		case !published && strings.HasPrefix(r.URL.Path, "/dashboards/"):
 			httputil.WriteError(w, http.StatusForbidden, noPublishedDashboards)
 			return

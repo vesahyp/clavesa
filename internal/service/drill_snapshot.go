@@ -79,8 +79,10 @@ func (s *Service) WithCatalogSnapshot(fn CatalogSnapshotFunc) *Service {
 // published anyway (slice 5 review, finding 3). 60 s: on a local
 // warehouse each dataset is a Spark query of a few seconds, and 15 s
 // covered the catalog and one dashboard at most, so a segment source
-// (ADR-037) was never reached. A var for tests.
-var SnapshotBudget = 60 * time.Second
+// (ADR-037) was never reached. 180 s since 2026-12-20 (ADR-045): a site
+// workspace with three dashboards over two pipelines ran out at 60 s and
+// left two headline datasets out. A var for tests.
+var SnapshotBudget = 180 * time.Second
 
 // drillSnapshot builds the snapshot of a local-warehouse workspace, or nil
 // when the workspace has not turned it on (hosted.snapshot, ADR-036: off
@@ -145,13 +147,22 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 	return snap
 }
 
-// snapshotDashboards adds each dashboard dataset's result to snap.
+// snapshotDashboards adds each dashboard dataset's result to snap. The
+// datasets of headline widgets (ADR-045) go first, across all dashboards,
+// so a snapshot that runs out of time leaves out the others.
 func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, now time.Time, outOfTime func(string) bool) {
 	list, err := s.ListDashboards(ctx)
 	if err != nil {
 		snap.Notes = append(snap.Notes, "dashboards not published: "+err.Error())
 		return
 	}
+	type job struct {
+		slug   string
+		d      Dashboard
+		ds     DashboardDataset
+		params map[string]string
+	}
+	var first, rest []job
 	for _, sum := range list {
 		d, err := s.GetDashboard(ctx, sum.Slug)
 		if err != nil {
@@ -159,39 +170,54 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 		}
 		params := map[string]string{}
 		resolveControlDefaults(d.Controls, d.Datasets, params, now)
-		for _, ds := range d.Datasets {
-			if outOfTime(fmt.Sprintf("dashboard %s dataset %s", sum.Slug, ds.Name)) {
-				return
+		headline := map[string]bool{}
+		for _, w := range d.Widgets {
+			if w.Headline {
+				headline[w.Dataset] = true
 			}
-			expanded, err := expandPlaceholders(ds.SQL, params)
-			if err != nil {
-				snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", sum.Slug, ds.Name, err))
-				continue
-			}
-			// The segment source (ADR-037) keeps its session rows, up to
-			// SegmentSnapshotRows; a widget result keeps DrillWidgetRows.
-			isSegments := d.Segments != nil && d.Segments.Dataset == ds.Name
-			maxRows := DrillWidgetRows
-			if isSegments {
-				maxRows = SegmentSnapshotRows
-			}
-			res, err := s.Query(ctx, expanded, QueryOptions{Dir: ds.Dir, MaxRows: maxRows})
-			if err != nil {
-				snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", sum.Slug, ds.Name, err))
-				continue
-			}
-			if isSegments {
-				if snap.Segments == nil {
-					snap.Segments = map[string]*observability.QueryResult{}
-				}
-				snap.Segments[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
-				continue
-			}
-			if snap.Widgets == nil {
-				snap.Widgets = map[string]*observability.QueryResult{}
-			}
-			snap.Widgets[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
 		}
+		for _, ds := range d.Datasets {
+			j := job{slug: sum.Slug, d: d, ds: ds, params: params}
+			if headline[ds.Name] {
+				first = append(first, j)
+			} else {
+				rest = append(rest, j)
+			}
+		}
+	}
+	for _, j := range append(first, rest...) {
+		ds := j.ds
+		if outOfTime(fmt.Sprintf("dashboard %s dataset %s", j.slug, ds.Name)) {
+			return
+		}
+		expanded, err := expandPlaceholders(ds.SQL, j.params)
+		if err != nil {
+			snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", j.slug, ds.Name, err))
+			continue
+		}
+		// The segment source (ADR-037) keeps its session rows, up to
+		// SegmentSnapshotRows; a widget result keeps DrillWidgetRows.
+		isSegments := j.d.Segments != nil && j.d.Segments.Dataset == ds.Name
+		maxRows := DrillWidgetRows
+		if isSegments {
+			maxRows = SegmentSnapshotRows
+		}
+		res, err := s.Query(ctx, expanded, QueryOptions{Dir: ds.Dir, MaxRows: maxRows})
+		if err != nil {
+			snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", j.slug, ds.Name, err))
+			continue
+		}
+		if isSegments {
+			if snap.Segments == nil {
+				snap.Segments = map[string]*observability.QueryResult{}
+			}
+			snap.Segments[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
+			continue
+		}
+		if snap.Widgets == nil {
+			snap.Widgets = map[string]*observability.QueryResult{}
+		}
+		snap.Widgets[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
 	}
 }
 

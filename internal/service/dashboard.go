@@ -96,6 +96,9 @@ type DashboardWidget struct {
 	RegionField  string                `json:"region_field,omitempty"`
 	TooltipField string                `json:"tooltip_field,omitempty"`
 	Layout       DashboardWidgetLayout `json:"layout"`
+	// Headline marks the widget as one the workspace picks for its home
+	// page card (ADR-045).
+	Headline bool `json:"headline,omitempty"`
 	// SQL is a decode-only legacy field — pre-datasets dashboards carried
 	// inline per-widget SQL. normalizeDashboardFile lifts it into a
 	// synthesized dataset; it is never re-emitted once normalized.
@@ -787,7 +790,8 @@ func validateDashboard(d Dashboard) error {
 // letters, digits, dash, underscore; 1-64 chars. Guards the filename and
 // the SQL string literal.
 func validDashboardSlug(s string) bool {
-	if s == "" || len(s) > 64 {
+	// "headlines" is the route GET /dashboards/headlines (ADR-045).
+	if s == "" || len(s) > 64 || s == "headlines" {
 		return false
 	}
 	for _, c := range s {

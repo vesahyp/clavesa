@@ -1,4 +1,4 @@
-.PHONY: setup dev build build-bin gsc-oauth-check gsc-client-to-ssm gsc-google-setup gsc-web-check release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook gsc-e2e release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check
+.PHONY: setup dev build build-bin gsc-oauth-check gsc-client-to-ssm gsc-google-setup gsc-web-check release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook gsc-e2e release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-ws-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check
 
 # Where a dev build goes. In clavesa-dev (the tree with site/), bin/clavesa
 # is the released binary that the nightly jobs of clavesa.dev and the other
@@ -405,6 +405,14 @@ segment-props-reference: ## The counts of make hosted-segment-props-check counte
 	@set -e; out="$(or $(OUT),docs/reviews/2026-12-09-event-props/)"; tmp="$$(mktemp -d)"; acct="$$(aws sts get-caller-identity --profile $(or $(PROFILE),personal) --query Account --output text)"; \
 	for ws in $$(jq -r '.workspaces | keys[]' $$out/counts.json); do aws s3 cp "s3://clavesa-ui-data-$$acct/summaries/$$ws.json" "$$tmp/$$ws.json" --profile $(or $(PROFILE),personal) --only-show-errors; done; \
 	python3 -I scripts/segment-props-reference.py "$$tmp" "$$out/counts.json"; rm -rf "$$tmp"
+
+hosted-ws-check: ## Hosted UI: one workspace as an admin on an iPhone 16 (check user in group all for the run only): listed with a summary, then overview, pipelines, the pipeline, its newest run, dashboards, a dashboard, and every other sidebar page → .shots/ws/<WS>/ (WS=<name>, PIPELINE, DASHBOARD, OUT, BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/hosted-ws-check.mjs
+
+hosted-home-check: ## Hosted UI: the home page and its headlines (ADR-045) on an iPhone 16, as an admin (check user in group all for the run only) and as the check user with only its own groups: no other workspace listed, 404 on another's headlines → OUT (default .shots/home/; HEADLINES="site-traffic", BASE_URL, PROFILE=personal)
+	cd ui && npx playwright install chromium
+	node ui/scripts/hosted-home-check.mjs
 
 hosted-nav-rows-check: ## Hosted UI: the two-row phone top bar on an iPhone 16 as an admin (check user in group all for the run only): overview, pipelines, catalog, a table, dashboards, segments of every workspace matching MATCH (default -traffic$; WANT=<n> fails on another count) → OUT (default docs/reviews/2026-12-09-nav-rows/; BASE_URL, PROFILE=personal)
 	cd ui && npx playwright install chromium

@@ -41,6 +41,10 @@ What `hosted/infra/` creates (all names are variables in
   ui.clavesa.dev that is `site/infra`, which expires `ui/` after 90
   days. Set `logs_bucket_name = ""` for no logs.
 
+## The home page
+
+The home page lists the workspaces the signed-in user may see (ADR-035). Each card also draws the workspace's headline widgets, up to four, read from `GET /w/<name>/api/dashboards/headlines` and drawn with the dashboard widget renderer (ADR-045). A workspace picks them with `"headline": true` in its own dashboard specs. A tap on a chart opens its dashboard. A local workspace shows them only when its Mac published the widget results (ADR-036).
+
 ## The API
 
 Every route needs a Cognito id token (`Authorization: Bearer <id
@@ -141,6 +145,10 @@ and nothing to deploy. Its Mac pushes the summary instead:
    run's exit code or its output. `--no-publish` or
    `CLAVESA_NO_PUBLISH=1` turns it off for a run. `clavesa workspace
    summary --publish` publishes by hand.
+4. Check it: `make hosted-ws-check WS=<name>` opens the workspace on the
+   deployed site as an admin on an iPhone 16 (overview, pipeline, newest
+   run, dashboards and every other sidebar page) and fails when the
+   workspace is not listed or has no summary yet.
 
 The published file carries a drill-down beside the summary
 (`drill`): the workspace's `clavesa.json` and pipeline `.tf` files, the

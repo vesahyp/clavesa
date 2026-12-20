@@ -17,6 +17,7 @@ import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 
+import { WorkspaceHeadlines } from "@/components/WorkspaceHeadlines";
 import { ColumnTagsPanel } from "@/components/ColumnTagsPanel";
 import { useChrome, type PageChrome } from "@/components/PageChrome";
 import {
@@ -28,7 +29,7 @@ import {
 } from "@/components/MiniCharts";
 import { formatDuration, formatRelative } from "@/lib/format";
 import { useWorkspaceSummary, type WorkspaceSummary } from "@/lib/queries";
-import { catalogPath, homePath } from "@/lib/runtimeConfig";
+import { catalogPath, homePath, runtimeConfig } from "@/lib/runtimeConfig";
 import {
   OTHER_COLOR,
   SERIES_COLORS,
@@ -62,6 +63,8 @@ export function WorkspaceHome() {
       data-testid="workspace-home"
       className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-4 md:px-6 md:py-8"
     >
+      {/* ADR-045: the workspace's headline widgets, a tap opens the dashboard. */}
+      <WorkspaceHeadlines apiBase={runtimeConfig.apiBase} inApp />
       {isLoading && (
         <div data-testid="workspace-home-skeleton" className="space-y-3">
           <div className="h-6 w-1/2 animate-pulse rounded bg-muted" />

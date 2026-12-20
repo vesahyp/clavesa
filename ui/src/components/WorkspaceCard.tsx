@@ -29,6 +29,7 @@ import {
   shortDay,
 } from "@/lib/summary";
 import { cn } from "@/lib/utils";
+import { WorkspaceHeadlines } from "./WorkspaceHeadlines";
 import { FAILED_COLOR, SUCCEEDED_COLOR } from "./MiniCharts";
 
 export interface WorkspaceCardProps {
@@ -127,9 +128,10 @@ export function WorkspaceCard({ entry, summary, error, isLoading }: WorkspaceCar
   if (fresh.tone === "bad") lines.push(`Freshness: ${fresh.text}${fresh.detail ? `, ${fresh.detail}` : ""}`);
   const paused = pausedLines(s);
   return (
-    // The whole card opens the workspace (its own page load and basename).
-    <a
-      href={href(entry)}
+    // The card is a section: its main part is the link that opens the
+    // workspace (its own page load and basename), and the headlines below
+    // are links of their own, which cannot sit inside another link (ADR-045).
+    <section
       data-testid="workspace-card"
       data-slug={entry.slug}
       data-state="ready"
@@ -139,8 +141,14 @@ export function WorkspaceCard({ entry, summary, error, isLoading }: WorkspaceCar
       data-runs-14d={runs14}
       data-runs-30d={s.runs_per_day_30d.reduce((a, d) => a + d.succeeded + d.failed, 0)}
       data-kind={workspaceKind(entry, s)}
+      className={cn(shell, "px-3 py-2.5 transition-colors hover:border-primary/50")}
+    >
+    <a
+      href={href(entry)}
+      data-testid="workspace-card-main"
+      data-slug={entry.slug}
       aria-label={`${entry.name}, ${workspaceKind(entry, s) === "local" ? "local" : "cloud"}, ${STATUS_LABEL[status]}`}
-      className={cn(shell, "px-3 py-2.5 transition-colors hover:border-primary/50 active:bg-muted/40")}
+      className="block min-w-0 active:bg-muted/40"
     >
       <div className="flex min-w-0 items-center gap-2">
         <StatusDot status={status} />
@@ -203,6 +211,8 @@ export function WorkspaceCard({ entry, summary, error, isLoading }: WorkspaceCar
       )}
       <RunStrip days={strip} />
     </a>
+    <WorkspaceHeadlines apiBase={entry.api_base} basePath={`/w/${encodeURIComponent(entry.slug)}`} />
+    </section>
   );
 }
 

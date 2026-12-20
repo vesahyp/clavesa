@@ -55,6 +55,7 @@ type DashboardWidget struct {
 	RegionField  string                `json:"region_field,omitempty"`
 	TooltipField string                `json:"tooltip_field,omitempty"`
 	Layout       DashboardWidgetLayout `json:"layout"`
+	Headline     bool                  `json:"headline,omitempty"`
 }
 
 // DashboardControl is a dashboard-level filter substituted into dataset
@@ -91,6 +92,23 @@ type DashboardSummary struct {
 	Slug  string `json:"slug"`
 	Title string `json:"title"`
 }
+
+// DashboardHeadline is one entry of GET /api/dashboards/headlines (ADR-045).
+type DashboardHeadline struct {
+	Dashboard      string             `json:"dashboard"`
+	DashboardTitle string             `json:"dashboard_title"`
+	Widget         DashboardWidget    `json:"widget"`
+	Dataset        DashboardDataset   `json:"dataset"`
+	Controls       []DashboardControl `json:"controls,omitempty"`
+}
+
+// DashboardHeadlinesResponse is the body of GET /api/dashboards/headlines.
+type DashboardHeadlinesResponse struct {
+	Headlines []DashboardHeadline `json:"headlines"`
+}
+
+// HeadlinesFunc lists the headline widgets of the workspace's dashboards.
+type HeadlinesFunc func(ctx context.Context) ([]DashboardHeadline, error)
 
 // DashboardStore is the service-layer interface the dashboards handler
 // depends on. Mirrors service.Service's dashboard methods with the api
@@ -148,6 +166,14 @@ type DashboardsHandler struct {
 	// stored and the control values, so the runner can use the template
 	// translated at deploy instead of translating (ADR-034).
 	deployedQueryFn DeployedQueryFunc
+	headlinesFn     HeadlinesFunc
+}
+
+// WithHeadlines serves GET /dashboards/headlines (ADR-045). Without it the
+// route lists none.
+func (h *DashboardsHandler) WithHeadlines(fn HeadlinesFunc) *DashboardsHandler {
+	h.headlinesFn = fn
+	return h
 }
 
 // DeployedQueryFunc runs one deployed dashboard dataset: its SQL as the
@@ -216,6 +242,8 @@ func (h *DashboardsHandler) WithQueryService(fn QueryFunc) *DashboardsHandler {
 func (h *DashboardsHandler) RegisterRoutes(mux httputil.Router) {
 	mux.HandleFunc("GET /dashboards", h.list)
 	mux.HandleFunc("POST /dashboards", h.create)
+	// More specific than {slug}, so it wins; the slug "headlines" is refused.
+	mux.HandleFunc("GET /dashboards/headlines", h.headlines)
 	mux.HandleFunc("GET /dashboards/{slug}", h.get)
 	mux.HandleFunc("PUT /dashboards/{slug}", h.put)
 	mux.HandleFunc("DELETE /dashboards/{slug}", h.delete)
@@ -232,6 +260,21 @@ func (h *DashboardsHandler) list(w http.ResponseWriter, r *http.Request) {
 		out = []DashboardSummary{}
 	}
 	httputil.WriteJSON(w, http.StatusOK, DashboardsListResponse{Dashboards: out})
+}
+
+func (h *DashboardsHandler) headlines(w http.ResponseWriter, r *http.Request) {
+	out := []DashboardHeadline{}
+	if h.headlinesFn != nil {
+		got, err := h.headlinesFn(r.Context())
+		if err != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, "headlines: "+err.Error())
+			return
+		}
+		if got != nil {
+			out = got
+		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, DashboardHeadlinesResponse{Headlines: out})
 }
 
 func (h *DashboardsHandler) get(w http.ResponseWriter, r *http.Request) {

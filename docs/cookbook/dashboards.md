@@ -41,6 +41,7 @@ A dashboard is one JSON file. Save this as `taxi-revenue.json` — **the file na
   - `big_number` → `value_field`
   - `line` / `bar` / `stacked_bar` / `bar_line` → `x_field`, `y_field` (+ `series_fields` for stacked, `line_field` for bar_line)
   - `bar` also takes optional `"horizontal": true`: bars run left to right with the labels on the y axis, in dataset order (first row on top), for ranked lists with long labels. Other types refuse it.
+  - Any widget takes optional `"headline": true`. The home page of the hosted UI (and the workspace overview) draws the first four headline widgets of each workspace, so a workspace picks its own key charts. List them with `clavesa dashboards headlines` (`--json` for the full specs). A dashboard cannot use the slug `headlines`.
   - `pie` / `donut` → `y_field`
   - `table` → no field mapping; shows the dataset as-is
   - `world_map` → `value_field`, `region_field` (ISO country code), optional `tooltip_field`

@@ -57,3 +57,4 @@ Each ADR follows this structure:
 | [040](040-browser-language.md) | The tracker sends the browser language, and segments read it as a built-in visitor property | Accepted |
 | [041](041-known-users.md) | Signed-in users are linked to their browsers, and segments count people with the app's own plan | Accepted |
 | [043](043-shared-bot-classifier.md) | One bot classifier in the runner image flags crawlers, test runs and datacenter scanners for every site | Accepted |
+| [045](045-workspace-headlines.md) | A workspace marks headline widgets in its own dashboards, and the home page shows them for each workspace the viewer may see | Accepted |
