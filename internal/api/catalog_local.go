@@ -364,7 +364,7 @@ func candidateDirs(root string) []string {
 // from on-disk path components for V2 layouts and from splitting the
 // wire-form `db` for the two legacy layouts.
 func readLocalTable(db, catalog, schemaID, name, tableDir string) (CatalogTable, bool) {
-	schema, commits, err := delta.ReadCurrentFromPath(tableDir)
+	state, err := delta.ReadTableStateFromPath(tableDir)
 	if err != nil {
 		// ErrNotDelta is the expected "directory isn't a table" signal;
 		// any other error (malformed commit, IO failure) gets the same
@@ -374,6 +374,7 @@ func readLocalTable(db, catalog, schemaID, name, tableDir string) (CatalogTable,
 		return CatalogTable{}, false
 	}
 
+	schema, commits := state.Schema, state.Commits
 	cols := make([]CatalogColumn, 0, len(schema.Columns))
 	for _, c := range schema.Columns {
 		cols = append(cols, CatalogColumn{
@@ -410,6 +411,13 @@ func readLocalTable(db, catalog, schemaID, name, tableDir string) (CatalogTable,
 		Location:  tableDir,
 		TableType: "DELTA",
 		Columns:   cols,
+	}
+	// Size and row count from the Delta log (ADR-046): the live files' bytes
+	// and the exact row count when the log pins it down. Omitted otherwise.
+	t.RowCount = state.RowCount
+	if fs, err := delta.ReadFileStatsFromPath(tableDir); err == nil && fs != nil {
+		b := fs.TotalBytes
+		t.SizeBytes = &b
 	}
 	if len(commits) > 0 && commits[0].TimestampMs > 0 {
 		ts := time.UnixMilli(commits[0].TimestampMs).UTC()

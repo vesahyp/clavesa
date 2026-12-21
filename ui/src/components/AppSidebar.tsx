@@ -7,32 +7,14 @@
  */
 
 import { NavLink, useLocation, useSearchParams } from "react-router-dom";
-import {
-  Activity,
-  BookOpen,
-  Boxes,
-  Database,
-  FileInput,
-  Filter,
-  KeyRound,
-  LayoutDashboard,
-  ChartColumn,
-  LayoutGrid,
-  Package2,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Share2,
-  Terminal,
-  Workflow,
-} from "lucide-react";
+import { Database, LayoutGrid, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
-import { hasStats } from "@/components/RootNav";
 import { useDashboards, usePipelines } from "@/lib/queries";
 import { runtimeConfig } from "@/lib/runtimeConfig";
 import { cn } from "@/lib/utils";
 import { seesAll } from "@/lib/viewerGroups";
-import { SECTIONS } from "@/lib/workspaceNav";
+import { MORE, SECTIONS } from "@/lib/workspaceNav";
 import { SwitcherButton } from "./WorkspaceSwitcher";
 import { useSidebar } from "./SidebarContext";
 import { SignOutButton } from "./SignOutButton";
@@ -46,61 +28,10 @@ interface NavItem {
   match: (pathname: string) => boolean;
 }
 
-// Order: the three things you spend time *in* — the data front door,
-// where you build, where you watch — then the two registries that feed
-// them. Grouping beats interleaving config between the work surfaces.
-//
-// Inside a workspace of a multi-workspace or hosted server (ADR-032) the
-// workspace home leads and the Catalog moves to /catalog; the local UI's
-// list is unchanged.
-const HOME_ITEMS: NavItem[] =
-  runtimeConfig.mode === "local"
-    ? [{ to: "/", label: "Catalog", icon: Database, match: (p) => p === "/" || p.startsWith("/tables") }]
-    : [
-        { to: "/", label: "Overview", icon: Activity, match: (p) => p === "/" || p === "/overview" },
-        {
-          to: "/catalog",
-          label: "Catalog",
-          icon: Database,
-          match: (p) => p.startsWith("/catalog") || p.startsWith("/tables"),
-        },
-      ];
-
-const NAV: NavItem[] = [
-  ...HOME_ITEMS,
-  {
-    to: "/pipelines",
-    label: "Pipelines",
-    icon: Workflow,
-    // The dashboard, run-detail, and backfill pages are all
-    // conceptually "Pipelines" even though their paths diverge.
-    match: (p) =>
-      p.startsWith("/pipelines") || p.startsWith("/backfills"),
-  },
-  { to: "/bundles", label: "Bundles", icon: Package2, match: (p) => p.startsWith("/bundles") },
-  { to: "/dashboards", label: "Dashboards", icon: LayoutDashboard, match: (p) => p.startsWith("/dashboards") },
-  { to: "/segments", label: "Segments", icon: Filter, match: (p) => p.startsWith("/segments") },
-  { to: "/notebooks", label: "Notebooks", icon: BookOpen, match: (p) => p.startsWith("/notebooks") },
-  { to: "/query", label: "Query", icon: Terminal, match: (p) => p.startsWith("/query") },
-  { to: "/sources", label: "Sources", icon: FileInput, match: (p) => p.startsWith("/sources") },
-  { to: "/credentials", label: "Credentials", icon: KeyRound, match: (p) => p.startsWith("/credentials") },
-  { to: "/unity-catalog", label: "Unity Catalog", icon: Share2, match: (p) => p.startsWith("/unity-catalog") },
-  { to: "/runner", label: "Runner", icon: Boxes, match: (p) => p.startsWith("/runner") },
-];
-
-// The local UI shows every entry. The hosted UI shows only the workspace's
-// five sections (docs/ideas/hosted-navigation.md, Vesa 2026-11-21): the
-// other pages are on the Mac or not hosted; their routes still answer a
-// bookmark. The multi-workspace UI (`clavesa ui --workspaces`) keeps the
-// rest under the five sections.
-const SECTION_PATHS = new Set(SECTIONS.map((s) => s.to));
-const navItems: NavItem[] =
-  runtimeConfig.mode === "local"
-    ? NAV
-    : [
-        ...SECTIONS.map((s) => ({ to: s.to, label: s.label, icon: s.icon, match: s.match })),
-        ...(runtimeConfig.mode === "hosted" ? [] : NAV.filter((n) => !SECTION_PATHS.has(n.to) && n.to !== "/overview")),
-      ];
+// One navigation for every mode (ADR-046 point 3): the five sections, then
+// the other pages under a small "More" heading.
+const navItems: NavItem[] = SECTIONS.map((s) => ({ to: s.to, label: s.label, icon: s.icon, match: s.match }));
+const moreItems: NavItem[] = MORE.map((m) => ({ to: m.to, label: m.label, icon: m.icon, match: m.match }));
 
 /** The open section's own items, under it: its pipelines or dashboards. */
 function SectionItems({ to }: { to: string }) {
@@ -149,6 +80,38 @@ export function AppSidebar() {
   const { collapsed, toggle } = useSidebar();
   const { pathname } = useLocation();
 
+  const renderItem = (item: NavItem, withItems = true) => {
+    const active = item.match(pathname);
+    const Icon = item.icon;
+    const link = (
+      <NavLink
+        to={item.to}
+        aria-label={item.label}
+        className={cn(
+          "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+          collapsed && "justify-center px-0",
+          active
+            ? "bg-secondary text-foreground"
+            : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
+        )}
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        {!collapsed && <span className="truncate">{item.label}</span>}
+      </NavLink>
+    );
+    return collapsed ? (
+      <Tooltip key={item.to}>
+        <TooltipTrigger asChild>{link}</TooltipTrigger>
+        <TooltipContent side="right">{item.label}</TooltipContent>
+      </Tooltip>
+    ) : (
+      <span key={item.to}>
+        {link}
+        {withItems && active && <SectionItems to={item.to} />}
+      </span>
+    );
+  };
+
   return (
     <aside
       className={cn(
@@ -182,37 +145,12 @@ export function AppSidebar() {
 
       {/* Nav */}
       <nav className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
-        {navItems.map((item) => {
-          const active = item.match(pathname);
-          const Icon = item.icon;
-          const link = (
-            <NavLink
-              to={item.to}
-              aria-label={item.label}
-              className={cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                collapsed && "justify-center px-0",
-                active
-                  ? "bg-secondary text-foreground"
-                  : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">{item.label}</span>}
-            </NavLink>
-          );
-          return collapsed ? (
-            <Tooltip key={item.to}>
-              <TooltipTrigger asChild>{link}</TooltipTrigger>
-              <TooltipContent side="right">{item.label}</TooltipContent>
-            </Tooltip>
-          ) : (
-            <span key={item.to}>
-              {link}
-              {active && runtimeConfig.mode !== "local" && <SectionItems to={item.to} />}
-            </span>
-          );
-        })}
+        {navItems.map((item) => renderItem(item))}
+        {!collapsed && (
+          <div className="mt-3 px-3 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">More</div>
+        )}
+        {collapsed && <div className="my-1 border-t border-border" />}
+        {moreItems.map((item) => renderItem(item, false))}
       </nav>
 
       {/* Collapse toggle (and Sign out in hosted mode) */}
@@ -230,21 +168,6 @@ export function AppSidebar() {
           >
             <LayoutGrid className="h-4 w-4 shrink-0" />
             {!collapsed && <span>All workspaces</span>}
-          </a>
-        )}
-        {hasStats() && (
-          <a
-            href="/stats"
-            aria-label="Site usage"
-            title={collapsed ? "Site usage" : undefined}
-            data-testid="nav-site-usage"
-            className={cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground",
-              collapsed && "justify-center px-0",
-            )}
-          >
-            <ChartColumn className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>Site usage</span>}
           </a>
         )}
         <SignOutButton compact={collapsed} className="w-full font-medium" />

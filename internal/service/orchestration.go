@@ -176,6 +176,21 @@ func (s *Service) syncOrchestration(dir, schedule string, forDeploy bool) error 
 			externalBucketSet[src.Bucket] = struct{}{}
 		}
 	}
+	// Tables of other workspaces (ADR-046 point 7): read their Glue table
+	// and that table's own S3 location, never the producer's whole bucket.
+	workspaceSrcs, err := s.collectRegisteredSources(g, nodeByID, sources.KindWorkspace)
+	if err != nil {
+		return err
+	}
+	var foreignTables []tfgen.ForeignTable
+	for _, src := range workspaceSrcs {
+		prod, err := workspace.FindProducer(s.workspace, src.Workspace)
+		if err != nil {
+			return fmt.Errorf("source %q: %w", src.Name, err)
+		}
+		foreignTables = append(foreignTables, tfgen.ForeignTable{Table: prod.GlueTable(src.Table), Bucket: prod.Bucket()})
+	}
+	sort.Slice(foreignTables, func(i, j int) bool { return foreignTables[i].Table < foreignTables[j].Table })
 	externalBuckets := make([]string, 0, len(externalBucketSet))
 	for b := range externalBucketSet {
 		externalBuckets = append(externalBuckets, b)
@@ -333,6 +348,7 @@ func (s *Service) syncOrchestration(dir, schedule string, forDeploy bool) error 
 		UpstreamPipelines: upstreamProducers,
 		Transforms:        transforms,
 		ExternalBuckets:   externalBuckets,
+		ForeignTables:     foreignTables,
 		KinesisStreams:    s.kinesisStreamsOf(&g),
 		SourceSecretARNs:  s.searchConsoleSecretARNs(&g),
 		UpstreamSchemas:   upstreamSchemas,
@@ -488,6 +504,14 @@ func (s *Service) buildNodeInputsExpr(id, catalog string, nodeByID map[string]gr
 					alias, spec.URL, spec.Format, credBlock))
 			case sources.KindUnityCatalog:
 				entries = append(entries, fmt.Sprintf(`%s = { kind = "uc_table", table = %q }`, alias, spec.Table))
+			case sources.KindWorkspace:
+				// Another workspace's output table, through Glue (ADR-046
+				// point 7); the read grant is in the pipeline's IAM.
+				prod, err := workspace.FindProducer(s.workspace, spec.Workspace)
+				if err != nil {
+					return "", fmt.Errorf("source %q: %w", name, err)
+				}
+				entries = append(entries, fmt.Sprintf(`%s = { kind = "glue_table", table = %q }`, alias, prod.GlueTable(spec.Table)))
 			case sources.KindKinesis:
 				stream, region, pos, endpoint := kinesisDescriptorFields(spec)
 				entries = append(entries, fmt.Sprintf(`%s = { kind = "kinesis", spec_name = %q, stream_name = %q, region = %q, starting_position = %q, endpoint_url = %q }`,
@@ -716,6 +740,12 @@ func quoteList(items []string) string {
 // descriptor loop above), but only one error per missing name to keep the
 // message terse.
 func (s *Service) collectRegisteredS3Sources(g graph.PipelineGraph, nodeByID map[string]graph.Node) ([]sources.Spec, error) {
+	return s.collectRegisteredSources(g, nodeByID, "s3")
+}
+
+// collectRegisteredSources lists the registered sources of one kind that
+// the pipeline's transforms read, by name.
+func (s *Service) collectRegisteredSources(g graph.PipelineGraph, nodeByID map[string]graph.Node, kind string) ([]sources.Spec, error) {
 	store := sources.New(s.workspace)
 	seen := make(map[string]bool)
 	names := make([]string, 0)
@@ -751,7 +781,7 @@ func (s *Service) collectRegisteredS3Sources(g graph.PipelineGraph, nodeByID map
 		if err != nil {
 			return nil, fmt.Errorf("materialise source %q: %w", name, err)
 		}
-		if spec.Kind != "s3" {
+		if spec.Kind != kind {
 			continue
 		}
 		out = append(out, spec)

@@ -7,6 +7,7 @@
  */
 
 import { useMemo, useState } from "react";
+import { stamp } from "@/lib/clock";
 import { Navigate, useNavigate, useParams, NavLink } from "react-router-dom";
 import {
   ChevronDown,
@@ -25,7 +26,7 @@ import { AdhocQuery } from "@/components/AdhocQuery";
 import { EngineBadge } from "@/components/EngineBadge";
 import { CopyButton } from "@/components/CopyButton";
 import { LineagePanel } from "@/components/LineagePanel";
-import { useSummaryOnly } from "@/hooks/useSummaryOnly";
+import { useSnapshotAt, useSummaryOnly } from "@/hooks/useSummaryOnly";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,6 +41,7 @@ import {
   useColumnStats,
   useDashboards,
   usePipelines,
+  useReadBy,
   useTableSample,
   useTableSnapshots,
   useTablesState,
@@ -84,6 +86,7 @@ export function TableDetail() {
   // published snapshot (columns, types, commits with row counts). Rows,
   // column stats, storage and lineage stay on the Mac.
   const summaryOnly = useSummaryOnly();
+  const snapshotAt = useSnapshotAt();
   // ADR-019 dropped the `__default` suffix from single-output tables. Existing
   // dashboard links + bookmarks may still carry the suffix; new tables on disk
   // don't. Match the URL against either form so both bookmark shapes resolve.
@@ -145,7 +148,7 @@ export function TableDetail() {
   const pipelinesReady = pipelines.data !== undefined;
   const sample = useTableSample(database, tableName, SAMPLE_LIMIT, {
     dir: owningPipelineDir,
-    enabled: pipelinesReady && !summaryOnly,
+    enabled: pipelinesReady,
   });
   // Every clavesa-managed table is Delta under v2.0.0. The commit timeline
   // and column-stats panels render for any Delta table; non-clavesa tables
@@ -196,7 +199,7 @@ export function TableDetail() {
       const tableHref = `/tables/${encodeURIComponent(catalogName)}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}`;
       return {
         breadcrumbs: [
-          { label: "Catalog", to: catalogPath },
+          { label: "Outputs", to: catalogPath },
           {
             label: catalogName,
             to: `${catalogPath}?catalog=${encodeURIComponent(catalogName)}`,
@@ -251,6 +254,7 @@ export function TableDetail() {
                 )}
               </p>
             )}
+            <ReadByLine table={`${schemaName}.${tableName}`} />
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {snapshots.data?.latest_record_count != null && (
@@ -302,21 +306,24 @@ export function TableDetail() {
               // per-column NULL%/examples cells show a skeleton instead of
               // "—", so "—" post-load unambiguously means "no data".
               sampleLoading={
-                !summaryOnly && !sample.data && (sample.isLoading || sample.isFetching)
+                !sample.data && (sample.isLoading || sample.isFetching)
               }
-              namesOnly={summaryOnly}
+              namesOnly={summaryOnly && !sample.data}
             />
           )}
         </div>
 
-        {summaryOnly && (
+        {summaryOnly && sample.data && sample.data.rows.length > 0 && (
+          <SnapshotRows sample={sample.data} snapshotAt={snapshotAt} />
+        )}
+
+        {summaryOnly && !sample.data && !sample.isLoading && (
           <p
             className="mt-4 rounded-md border border-border bg-card p-4 text-sm text-muted-foreground"
             data-testid="table-rows-on-mac"
           >
-            The rows of this table stay on the Mac. This page shows the columns, types and row
-            counts that the Mac published at its last run. To read rows, open the table in
-            clavesa ui on the Mac.
+            No rows were published for this table. This page shows the columns, types and row
+            counts that the Mac published at its last run.
           </p>
         )}
 
@@ -332,7 +339,7 @@ export function TableDetail() {
           </div>
         )}
 
-        {sample.error && (
+        {sample.error && !summaryOnly && (
           <div className="mt-4 flex items-start gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm">
             <FileWarning className="mt-0.5 h-4 w-4 flex-shrink-0 text-destructive" />
             <div className="min-w-0">
@@ -1195,5 +1202,78 @@ function CreateDashboardButton({
       <LayoutDashboard className="mr-1 h-3.5 w-3.5" />
       Create dashboard
     </Button>
+  );
+}
+
+/** The first rows of a table, as the Mac published them in its snapshot. */
+function SnapshotRows({
+  sample,
+  snapshotAt,
+}: {
+  sample: { columns: { name: string }[]; rows: string[][]; truncated: boolean };
+  snapshotAt: string;
+}) {
+  const n = sample.rows.length;
+  return (
+    <div className="mt-4" data-testid="sample-rows">
+      <p className="mb-2 text-xs text-muted-foreground" data-testid="sample-from-snapshot">
+        First {n} {n === 1 ? "row" : "rows"}
+        {snapshotAt ? `, as of ${Number.isNaN(Date.parse(snapshotAt)) ? snapshotAt : stamp(snapshotAt)}` : ""}
+        {sample.truncated ? ". The table has more." : "."}
+      </p>
+      <div className="max-h-96 overflow-auto rounded-md border border-border bg-card">
+        <table className="w-full text-xs">
+          <thead className="sticky top-0 bg-card">
+            <tr className="border-b border-border">
+              {sample.columns.map((c) => (
+                <th key={c.name} className="px-3 py-1.5 text-left font-mono font-medium text-muted-foreground">
+                  {c.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sample.rows.map((row, i) => (
+              <tr key={i} className="border-b border-border/50">
+                {row.map((v, j) => (
+                  <td key={j} className="whitespace-nowrap px-3 py-1.5 font-mono">
+                    {v === "" || v == null ? "—" : v}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** The other workspaces that read this table (kind=workspace sources,
+ *  ADR-046 point 7), linked where the server serves several workspaces. */
+function ReadByLine({ table }: { table: string }) {
+  const readBy = useReadBy();
+  const names = readBy.data?.[table] ?? [];
+  if (!names.length) return null;
+  const multi = runtimeConfig.mode !== "local";
+  return (
+    <p data-testid="table-read-by" className="mt-1 text-sm text-muted-foreground">
+      Read by{" "}
+      {names.map((n, i) => (
+        <span key={n}>
+          {i > 0 && ", "}
+          {multi ? (
+            <a
+              href={`/w/${encodeURIComponent(n)}/`}
+              className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground hover:bg-muted/70 hover:text-primary"
+            >
+              {n}
+            </a>
+          ) : (
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{n}</code>
+          )}
+        </span>
+      ))}
+    </p>
   );
 }

@@ -310,11 +310,11 @@ func TestLocalSummaryBackedParity(t *testing.T) {
 	}
 
 	// The reads the summary does not keep: a JSON 404 that says so.
+	// (/pipeline/lineage and /data/table are kept since ADR-046: see
+	// TestLocalExtraRoutes.)
 	for _, rt := range []string{
 		"/data/tables-state?pipeline=orders&limit=50&dir=orders",
 		"/backfills?dir=orders",
-		"/pipeline/lineage?dir=orders",
-		"/data/table?dir=orders",
 		"/pipeline/execution?dir=orders&run=run00",
 	} {
 		code, v := getJSON(t, hosted, rt)
@@ -355,6 +355,16 @@ func TestLocalWorkspaceThroughServer(t *testing.T) {
 	}
 	if r := getHosted(t, s, "/w/local-ws/api/workspace/summary?live=1"); r.StatusCode != 200 || !strings.Contains(r.Body, `"local-ws"`) {
 		t.Errorf("?live=1 on a local workspace reads the stored summary: %d", r.StatusCode)
+	}
+	// The browser gets the health without the drill (review of v2.35.0,
+	// finding 3); the drill pages above still answer from it.
+	if !strings.Contains(string(body), `"drill"`) {
+		t.Fatal("fixture: the stored summary has no drill")
+	}
+	for _, path := range []string{"/w/local-ws/api/workspace/summary", "/api/workspaces"} {
+		if r := getHosted(t, s, path); r.StatusCode != 200 || strings.Contains(r.Body, `"drill"`) || !strings.Contains(r.Body, `"generated_at"`) {
+			t.Errorf("GET %s: %d, sends the drill or no summary (%d bytes)", path, r.StatusCode, len(r.Body))
+		}
 	}
 	if r := getHosted(t, s, "/w/local-ws/api/data/tables-state?pipeline=orders&dir=orders"); r.StatusCode != 404 {
 		t.Errorf("tables-state: %d %s", r.StatusCode, r.Body)

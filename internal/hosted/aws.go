@@ -51,23 +51,6 @@ func (s S3SummaryStore) Get(ctx context.Context, name string) ([]byte, error) {
 	return io.ReadAll(out.Body)
 }
 
-// GetStats reads stats/ui.json (StatsReader); (nil, nil) when it is not
-// there yet.
-func (s S3SummaryStore) GetStats(ctx context.Context) ([]byte, error) {
-	out, err := s.Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(s.Bucket), Key: aws.String(StatsKey),
-	})
-	if err != nil {
-		var nsk *s3types.NoSuchKey
-		if errors.As(err, &nsk) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer out.Body.Close()
-	return io.ReadAll(out.Body)
-}
-
 func (s S3SummaryStore) Put(ctx context.Context, name string, body []byte) error {
 	_, err := s.Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:       aws.String(s.Bucket),

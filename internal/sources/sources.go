@@ -127,6 +127,17 @@ type Spec struct {
 	// SearchType is the Search Console search type for
 	// kind="search-console": web (default), image, video, news, discover.
 	SearchType string `json:"search_type,omitempty"`
+
+	// Workspace is the producing workspace's name for kind="workspace"
+	// (ADR-046 point 7): an output table of another workspace, read in
+	// place. Table is then `<schema>.<table>` in that workspace's catalog.
+	Workspace string `json:"workspace,omitempty"`
+
+	// ProducerUpdatedAt is when the producer last wrote the table of a
+	// kind=workspace source (RFC 3339). Never authored: the service fills
+	// it from the producer's Delta log, and a hosted publish stores it in
+	// the published copy, where no producer can be read.
+	ProducerUpdatedAt string `json:"producer_updated_at,omitempty"`
 }
 
 // KindSearchConsole is the source kind for Google Search Console
@@ -197,6 +208,28 @@ func ValidKinesisStream(name string) error {
 		ok := c == '_' || c == '.' || c == '-' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 		if !ok {
 			return fmt.Errorf("stream %q contains invalid char %q (allowed: letters, digits, _ . -)", name, c)
+		}
+	}
+	return nil
+}
+
+// KindWorkspace is the source kind for an output table of another
+// workspace (ADR-046 point 7).
+const KindWorkspace = "workspace"
+
+// ValidWorkspaceTable checks the table of a kind=workspace source:
+// `<schema>.<table>`, two identifiers, as the producer names them.
+func ValidWorkspaceTable(name string) error {
+	parts := strings.Split(name, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return fmt.Errorf("table %q must be <schema>.<table>, a table of the producing workspace's catalog", name)
+	}
+	for _, p := range parts {
+		for i, c := range p {
+			ok := c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || (i > 0 && c >= '0' && c <= '9')
+			if !ok {
+				return fmt.Errorf("table %q part %q contains invalid char %q (allowed: letters, digits, _; no leading digit)", name, p, c)
+			}
 		}
 	}
 	return nil
@@ -279,10 +312,10 @@ func (s *Store) Path(name string) string {
 // runner having a matching read path.
 func validKind(kind string) error {
 	switch kind {
-	case "http", "s3", KindUnityCatalog, KindKinesis, KindSearchConsole:
+	case "http", "s3", KindUnityCatalog, KindKinesis, KindSearchConsole, KindWorkspace:
 		return nil
 	default:
-		return fmt.Errorf("unsupported source kind %q (supported: http, s3, unity-catalog, kinesis, search-console)", kind)
+		return fmt.Errorf("unsupported source kind %q (supported: http, s3, unity-catalog, kinesis, search-console, workspace)", kind)
 	}
 }
 
@@ -341,6 +374,23 @@ func (s Spec) validate() error {
 	}
 	if s.Kind == KindSearchConsole {
 		return s.validateSearchConsole()
+	}
+	if s.Kind == KindWorkspace {
+		if err := registry.ValidName(s.Workspace); err != nil {
+			return fmt.Errorf("workspace: %w", err)
+		}
+		if err := ValidWorkspaceTable(s.Table); err != nil {
+			return err
+		}
+		if s.URL != "" || s.Bucket != "" || s.Prefix != "" || s.Format != "" || len(s.ReadOptions) > 0 ||
+			len(s.Partitions) > 0 || s.StartFrom != "" || s.ManageBucketNotifications || s.NoTrigger || s.Credentials != "" ||
+			s.Stream != "" || s.Region != "" || s.StartingPosition != "" || s.Endpoint != "" || s.SiteURL != "" || s.SearchType != "" {
+			return fmt.Errorf("kind=workspace takes only a workspace and a table")
+		}
+		return nil
+	}
+	if s.Workspace != "" {
+		return fmt.Errorf("workspace is only valid for kind=workspace (got kind=%q)", s.Kind)
 	}
 	if s.SiteURL != "" || s.SearchType != "" {
 		return fmt.Errorf("site_url and search_type are only valid for kind=search-console (got kind=%q)", s.Kind)

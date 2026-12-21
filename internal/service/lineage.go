@@ -10,6 +10,7 @@ import (
 	"github.com/vesahyp/clavesa/internal/hclparser"
 	"github.com/vesahyp/clavesa/internal/identutil"
 	"github.com/vesahyp/clavesa/internal/lineagetype"
+	"github.com/vesahyp/clavesa/internal/sources"
 	"github.com/vesahyp/clavesa/internal/workspace"
 )
 
@@ -62,6 +63,17 @@ func (s *Service) Lineage(dir string) (*LineageResult, error) {
 	siblings, _ := s.workspacePipelineScan()
 	if len(siblings) > 0 {
 		edges = append(edges, crossPipelineEdges(siblings, pipelineName, thisSchema, thisDB, m.CatalogIdentifier(), g)...)
+	}
+	// Edges from another workspace (ADR-046 point 7): the registry entry
+	// names the producer and its table.
+	store := sources.New(s.workspace)
+	for i := range edges {
+		if edges[i].FromType != "source-registry" {
+			continue
+		}
+		if spec, err := store.Get(strings.TrimPrefix(edges[i].FromNode, "sources.")); err == nil && spec.Kind == sources.KindWorkspace {
+			edges[i].FromWorkspace, edges[i].ViaTable = spec.Workspace, spec.Table
+		}
 	}
 	sort.Slice(edges, func(i, j int) bool {
 		if edges[i].FromPipeline != edges[j].FromPipeline {

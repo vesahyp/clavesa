@@ -2,7 +2,7 @@
 adr: 45
 title: A workspace marks headline widgets in its own dashboards, and the home page shows them for each workspace the viewer may see
 date: 2026-12-20
-status: Accepted
+status: Accepted; points 3 and 5 superseded by 046
 deciders: Vesa
 ---
 
@@ -105,3 +105,12 @@ What exists today:
 - The segment builder (ADR-037, 038) already names visitors and sessions
   in the core. This ADR does not change it; it is the one known exception
   to point 6, kept until a slice reworks it.
+
+## Update 2026-12-21 (ADR-046)
+
+Points 3 and 5 are superseded by [ADR-046](046-the-console.md). The home
+page shows workspace health only and draws no headline widget; the
+headline flag stays for a workspace's own overview and for
+`clavesa dashboards headlines`. A workspace that wants another
+workspace's data reads its table through the `workspace` source kind and
+does not import the upstream again.

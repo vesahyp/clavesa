@@ -5,17 +5,16 @@
  * a desktop, in the chip at the top right on a phone. Either opens one
  * panel (a bottom sheet on a phone, a popover on a desktop):
  *   - the workspaces this user may open, the current one checked;
- *   - for the group "all" (hosted): All workspaces and Site usage;
+ *   - for the group "all" (hosted): All workspaces;
  *   - who is signed in, and Sign out (hosted).
  * Every workspace link is a full page load ("/w/<name>/" is outside this
  * page's basename).
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, ChartColumn, ChevronDown, LayoutGrid } from "lucide-react";
+import { Check, ChevronDown, LayoutGrid } from "lucide-react";
 
 import { SignOutButton } from "@/components/SignOutButton";
-import { hasStats } from "@/components/RootNav";
 import { WorkspaceSummary, useWorkspaces, type WorkspaceEntry } from "@/lib/queries";
 import { runtimeConfig } from "@/lib/runtimeConfig";
 import { cardStatus } from "@/lib/summary";
@@ -115,12 +114,6 @@ function SwitcherPanel({ open, onClose }: { open: boolean; onClose: () => void }
               <LayoutGrid className="h-4 w-4 shrink-0 text-muted-foreground" />
               All workspaces
             </a>
-            {hasStats() && (
-              <a href="/stats" data-testid="ws-switcher-stats" className={row}>
-                <ChartColumn className="h-4 w-4 shrink-0 text-muted-foreground" />
-                Site usage
-              </a>
-            )}
           </>
         )}
         {hosted && (

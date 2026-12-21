@@ -97,41 +97,27 @@ func snapshotSegmentRows(snap *service.DrillSnapshot) service.SegmentRowsFunc {
 	}
 }
 
-// StripSegmentRows drops drill.snapshot.segments (ADR-037: the session
-// rows of a segment source) and drill.snapshot.events (ADR-038: the event
-// extracts) from a stored summary before it is served.
-// A viewer gets segment counts through /segments/query only. A body that
-// does not parse, or has no such rows, is returned as it is.
-func StripSegmentRows(body []byte) []byte {
-	if !bytes.Contains(body, []byte(`"segments"`)) && !bytes.Contains(body, []byte(`"events"`)) {
+// ServedSummary is a stored summary as GET /api/workspaces and GET
+// /api/workspace/summary send it: without the drill. The cards and the
+// overview read the top-level health; the drill pages are answered on
+// the server from the opened workspace (local.go), so the browser never
+// needs the drill's step code, notebooks and sample rows, up to 2 MB per
+// workspace (review of v2.35.0, finding 3). That also keeps out the
+// drill's segment rows (ADR-037) and event extracts (ADR-038): a viewer
+// gets segment counts through /segments/query only. A body that does not
+// parse is returned as it is.
+func ServedSummary(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"drill"`)) {
 		return body
 	}
 	var top map[string]json.RawMessage
-	if json.Unmarshal(body, &top) != nil || top["drill"] == nil {
+	if json.Unmarshal(body, &top) != nil {
 		return body
 	}
-	var drill map[string]json.RawMessage
-	if json.Unmarshal(top["drill"], &drill) != nil || drill["snapshot"] == nil {
+	if _, ok := top["drill"]; !ok {
 		return body
 	}
-	var snap map[string]json.RawMessage
-	if json.Unmarshal(drill["snapshot"], &snap) != nil {
-		return body
-	}
-	_, seg := snap["segments"]
-	_, ev := snap["events"]
-	if !seg && !ev {
-		return body
-	}
-	delete(snap, "segments")
-	delete(snap, "events")
-	var err error
-	if drill["snapshot"], err = json.Marshal(snap); err != nil {
-		return body
-	}
-	if top["drill"], err = json.Marshal(drill); err != nil {
-		return body
-	}
+	delete(top, "drill")
 	out, err := json.Marshal(top)
 	if err != nil {
 		return body

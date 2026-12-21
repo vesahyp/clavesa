@@ -66,7 +66,6 @@ const AFTER = [
   ["11-table-sample", `${T}/sample`, "", null],
   ["12-dashboards", `${W}/dashboards`, "", null],
   ["13-dashboard", `${W}/dashboards/heineli`, "", null],
-  ["14-site-usage", "/stats", "", null],
   ["15-switcher", T, "", "switcher"],
   ["16-full-path", T, "", "path"],
   ["17-one-viewer-overview", W, "?viewer=one", null],

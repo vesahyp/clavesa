@@ -27,7 +27,7 @@
 //   is not good ux"; 2026-11-21: docs/ideas/hosted-navigation.md): every
 //   page of a workspace shows its five sections, Overview, Pipelines,
 //   Catalog, Dashboards, Segments, with the same labels, hrefs and boxes; the root
-//   pages show Workspaces and Site usage. Only the active item differs,
+//   page (Workspaces) has no bar since ADR-046. Only the active item differs,
 //   and it carries the visible marker. Each item must be on top at its
 //   centre (not covered, so tappable). A section's own page (Overview,
 //   Pipelines, Catalog) has no back button; every page below one does,
@@ -298,8 +298,8 @@ async function buildPages(tok) {
       name: "01-workspaces",
       path: "/",
       taps: [],
-      testids: ["workspaces-page", "workspace-card", "phone-nav"],
-      active: "workspaces",
+      testids: ["workspaces-page", "workspace-card"],
+      active: null,
       back: false,
       ready: () =>
         document.querySelectorAll('[data-testid="workspace-card"]').length > 0 &&
@@ -480,48 +480,16 @@ async function buildPages(tok) {
       active: "pipelines",
       back: false,
     },
-    ...(seesAll
-      ? [
     {
+      // The hosted UI's usage is no page of clavesa (ADR-046 point 6): a
+      // typed /stats goes home, for every user.
       name: "05-stats",
       path: "/stats",
-      taps: ['[data-testid="phone-nav-stats"]'],
-      testids: ["stats-page", "phone-nav"],
-      active: "stats",
+      typed: "the removed /stats address",
+      testids: ["workspaces-page"],
+      active: null,
       back: false,
-      // The page shows data, the empty note or an error; an error is a failure.
-      ready: () =>
-        !!document.querySelector('[data-testid="stats-sessions"], [data-testid="stats-empty"], [data-testid="stats-error"]'),
-      extra: async (page) => {
-        const out = (await page.locator('[data-testid="stats-error"]').count()) ? ["stats page shows its error card"] : [];
-        const ticks = await page
-          .locator(".recharts-cartesian-axis-tick-value")
-          // The x ticks are the dates; the y ticks are whole counts.
-          .evaluateAll((els) => els.map((e) => e.textContent.trim()).filter((t) => t.includes(".")));
-        const bad = ticks.filter((t) => {
-          const m = /^(\d{1,2})\.(\d{1,2})$/.exec(t);
-          return !m || Number(m[1]) > 31 || Number(m[2]) > 12;
-        });
-        if (!ticks.length) out.push("stats: no date ticks to check");
-        if (bad.length) out.push(`stats: dates not day.month: ${bad.slice(0, 5).join(", ")}`);
-        else console.log(`       stats dates day.month: ${ticks.slice(0, 3).join(", ")} …`);
-        return out;
-      },
     },
-        ]
-      : [
-          {
-            // Not in "all" (ADR-035): /stats sends the user to Workspaces.
-            name: "05-stats",
-            path: "/stats",
-            // Typed on purpose: a user outside "all" has no Site usage
-            // button; this checks that the typed address sends them home.
-            typed: "the refused /stats address",
-            testids: ["workspaces-page", "phone-nav"],
-            active: "workspaces",
-            back: false,
-          },
-        ]),
     ...dashSlugs.map((dashSlug, i) => ({
             name: i ? `09-dashboard-${dashSlug}` : "09-dashboard",
             path: `/w/${ws}/dashboards/${encodeURIComponent(dashSlug)}`,
@@ -550,36 +518,36 @@ async function buildPages(tok) {
           {
             name: "13-catalog",
             path: `/w/${ws}/catalog`,
-            taps: [...toWs, '[data-testid="phone-nav-catalog"]'],
+            taps: [...toWs, '[data-testid="phone-nav-outputs"]'],
             testids: ["catalog-levels", "catalog-row", "phone-nav"],
-            active: "catalog",
+            active: "outputs",
             back: false,
           },
           {
             name: "14-catalog-one",
             path: `/w/${ws}/catalog?catalog=${encodeURIComponent(tCat)}`,
-            taps: [...toWs, '[data-testid="phone-nav-catalog"]', `[data-testid="catalog-row"][data-catalog="${tCat}"]`],
+            taps: [...toWs, '[data-testid="phone-nav-outputs"]', `[data-testid="catalog-row"][data-catalog="${tCat}"]`],
             testids: ["catalog-levels", "schema-row", "phone-nav"],
-            active: "catalog",
+            active: "outputs",
             back: true,
             backTo: "/catalog",
           },
           {
             name: "15-schema",
             path: `/w/${ws}/catalog?catalog=${encodeURIComponent(tCat)}&schema=${encodeURIComponent(tSchema)}`,
-            taps: [...toWs, '[data-testid="phone-nav-catalog"]', `[data-testid="catalog-row"][data-catalog="${tCat}"]`, `[data-testid="schema-row"][data-schema="${tSchema}"]`],
+            taps: [...toWs, '[data-testid="phone-nav-outputs"]', `[data-testid="catalog-row"][data-catalog="${tCat}"]`, `[data-testid="schema-row"][data-schema="${tSchema}"]`],
             testids: ["catalog-levels", "catalog-table-row", "phone-nav"],
-            active: "catalog",
+            active: "outputs",
             back: true,
             backTo: `/catalog?catalog=${encodeURIComponent(tCat)}`,
           },
           {
             name: "12-table",
             path: `/w/${ws}/tables/${table.split(".").map(encodeURIComponent).join("/")}`,
-            taps: [...toWs, '[data-testid="phone-nav-catalog"]', `[data-testid="catalog-row"][data-catalog="${tCat}"]`, `[data-testid="schema-row"][data-schema="${tSchema}"]`, `[data-testid="catalog-table-row"][data-table-name="${tName}"]`],
+            taps: [...toWs, '[data-testid="phone-nav-outputs"]', `[data-testid="catalog-row"][data-catalog="${tCat}"]`, `[data-testid="schema-row"][data-schema="${tSchema}"]`, `[data-testid="catalog-table-row"][data-table-name="${tName}"]`],
             backTo: `/catalog?catalog=${encodeURIComponent(tCat)}&schema=${encodeURIComponent(tSchema)}`,
             testids: ["table-schema", "phone-nav"],
-            active: "catalog",
+            active: "outputs",
             back: true,
             ready: () => /examples from first [1-9][0-9]* rows/.test(document.body.innerText),
             extra: async (page) => {
@@ -702,12 +670,14 @@ async function readNav(page) {
 /** Problems with one page's bar, against the first page's bar. */
 function navProblems(pg, nav, ref) {
   const out = [];
+  // The root page (Workspaces) has no bar since ADR-046: one root page.
+  if (isRootPage(pg)) return nav.count ? [`bottom bar: ${nav.count} bars on a root page, want none`] : [];
   if (nav.count !== 1) out.push(`bottom bar: ${nav.count} bars on the page, want 1`);
   if (!nav.items.length) return [...out, "bottom bar: no items"];
   const labels = nav.items.map((i) => i.label);
-  // The root pages' bar is Workspaces and Site usage; inside a workspace
-  // it is the workspace's five sections (docs/ideas/hosted-navigation.md).
-  const wantLabels = isRootPage(pg) ? (seesAll ? "Workspaces|Site usage" : "Workspaces") : "Overview|Pipelines|Catalog|Dashboards|Segments";
+  // Inside a workspace the bar is the five sections and More (ADR-046
+  // point 3); readNav reads the links, so More, a button, is not listed.
+  const wantLabels = "Overview|Inputs|Pipelines|Outputs|Dashboards";
   if (labels.join("|") !== wantLabels) out.push(`bottom bar labels ${labels.join(" | ")}, want ${wantLabels.replaceAll("|", " | ")}`);
   const actives = nav.items.filter((i) => i.active).map((i) => i.testid);
   if (pg.active === null) {
@@ -731,7 +701,7 @@ function navProblems(pg, nav, ref) {
   return out;
 }
 
-/** A page outside any workspace: Workspaces, Site usage, or /stats refused. */
+/** A page outside any workspace: Workspaces, or the removed /stats. */
 function isRootPage(pg) {
   return !pg.path.startsWith("/w/");
 }

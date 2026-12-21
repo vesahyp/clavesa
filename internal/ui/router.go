@@ -43,8 +43,10 @@ type WorkspaceEntry struct {
 var slugRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // DiscoverWorkspaces lists the workspaces directly under dir: each
-// subdirectory with a clavesa.json, sorted by slug. A directory whose
-// name is not path-safe is skipped.
+// subdirectory with a clavesa.json, sorted by slug. A symlink to a
+// directory counts as one, so a root of links can gather workspaces that
+// live in different repositories. A directory whose name is not
+// path-safe is skipped.
 func DiscoverWorkspaces(dir string) ([]WorkspaceEntry, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -52,10 +54,25 @@ func DiscoverWorkspaces(dir string) ([]WorkspaceEntry, error) {
 	}
 	var out []WorkspaceEntry
 	for _, e := range ents {
-		if !e.IsDir() || !slugRE.MatchString(e.Name()) {
+		if !slugRE.MatchString(e.Name()) {
 			continue
 		}
 		root := filepath.Join(dir, e.Name())
+		if !e.IsDir() {
+			if e.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+				continue
+			}
+			// The real path: the warehouse's table locations, the
+			// metastore's name and the runner's mounts all use it.
+			real, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				continue
+			}
+			root = real
+		}
 		if _, err := os.Stat(filepath.Join(root, "clavesa.json")); err != nil {
 			continue
 		}

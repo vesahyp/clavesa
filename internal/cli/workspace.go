@@ -768,6 +768,7 @@ CLI twin of the Catalog page's ?catalog=&schema= view:
 // Service.WorkspaceSummary.
 func newWorkspaceSummaryCmd() *cobra.Command {
 	var jsonOut, publish bool
+	var outFile string
 	cmd := &cobra.Command{
 		Use:   "summary",
 		Short: "Show the workspace health summary",
@@ -795,9 +796,15 @@ the workspace needs a hosted block (clavesa workspace hosted enable). The
 role writes only the names registered as local-warehouse workspaces in
 the hosted UI's hosted/infra/workspaces.tf.
 
+With --out <file>, the object --publish would upload (with a local
+workspace's drill-down and snapshot) is written to the file instead, and
+nothing is uploaded: make hosted-local serves such files the way the
+hosted UI does.
+
   clavesa workspace summary
   clavesa workspace summary --json
-  clavesa workspace summary --publish`,
+  clavesa workspace summary --publish
+  clavesa workspace summary --out /tmp/summaries/<workspace>.json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, _, err := newService(cmd)
@@ -812,6 +819,16 @@ the hosted UI's hosted/infra/workspaces.tf.
 			sum, err := svc.WorkspaceSummary(ctx, tuiservice.WorkspaceSummaryQuery{})
 			if err != nil {
 				return err
+			}
+			if outFile != "" {
+				body, err := svc.PublishBody(ctx, sum)
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(outFile, body, 0o644); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "Wrote %s (%d bytes)\n", outFile, len(body))
 			}
 			var pub *tuiservice.PublishResult
 			if publish {
@@ -837,6 +854,7 @@ the hosted UI's hosted/infra/workspaces.tf.
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "output as JSON")
 	cmd.Flags().BoolVar(&publish, "publish", false, "also write the summary to the hosted UI's data bucket (ADR-032)")
+	cmd.Flags().StringVar(&outFile, "out", "", "write the object --publish would upload to this file; nothing is uploaded")
 	return cmd
 }
 

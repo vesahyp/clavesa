@@ -64,7 +64,6 @@ then writes, and only a Secrets Manager secret under `clavesa/connect/`.
 | Path | What |
 |------|------|
 | `GET /.well-known/clavesa.json` | Public. `reader_principal` (the Lambda's role), `event_bus_arn`, `publisher_role_arn`, `data_bucket`, `region`. `clavesa workspace hosted enable --url` reads it. |
-| `GET /api/stats` | The UI's own traffic rollup, `s3://<data bucket>/stats/ui.json` as stored (`[]` until one is). See "Tracking and errors". |
 | `GET /api/workspaces` | The registry, each entry with its stored summary (`summary`, null until one is stored). Reads only the data bucket: no Athena. A local workspace's entry also has `summary_stale` (true when its summary is older than its expected interval plus a quarter of it) and `summary_interval_seconds`. |
 | `GET /w/<name>/api/workspace/summary` | The stored summary. `?live=1` computes it live through the reader role (Athena, some seconds); so does a cloud workspace with no stored summary yet. A local workspace has only the stored one. |
 | `GET /w/<name>/api/...` | The same routes as `clavesa ui` (`ui.BuildWorkspaceMux`). A cloud workspace is read live through its reader role; a local workspace is served from its stored summary (see "Adding a local workspace"). |
@@ -92,7 +91,7 @@ apply to the API too and turn its 401 and 404 into HTML.
 A signed-in user sees only the workspaces they are a viewer of
 (ADR-035): the Cognito group `all` sees every workspace, `ws-<name>`
 sees that one, and a workspace a user may not see answers 404 as if it
-did not exist (`/api/stats` is for `all` only). A user in no group sees
+did not exist. A user in no group sees
 nothing. `make hosted-viewer EMAIL=<address> WS=<name>|all` adds a user
 to a group (`REMOVE=1` takes it away); no address is written to the
 repository. The change applies at the user's next sign-in or token
@@ -209,10 +208,11 @@ The local `clavesa ui` serves its own `index.html` and sends nothing.
   device, LCP/INP/CLS p75, errors with the list of distinct msg + path +
   type, and bot counts. Bots and headless check runs are left out of the
   human numbers.
-- `/stats` in the signed-in app (beside Workspaces; "Stats" in the
-  bottom nav on a phone) draws it: sessions, page views, top pages,
-  devices, vitals and errors per day as charts, plus the distinct errors
-  as a list to act on. Window 7, 30 or 90 days.
+- The site-traffic workspace's dashboard `hosted-ui` draws the same
+  events (sessions, page views, pages, devices, the largest paint p75,
+  errors per day and the distinct errors to act on, bot sessions): it
+  opens at `/w/site-traffic/dashboards/hosted-ui`. Clavesa itself has no
+  page for one workspace's data (ADR-046 point 6).
 - `make errors` prints the last 7 days of errors from `stats/ui.json`,
   one line per msg + path + type with its count (`ERRORS_DAYS=30` for
   more).
@@ -232,7 +232,7 @@ and it asserts a 404 on a workspace the user is not a viewer of
 `make hosted-live-check` opens the deployed site on an emulated iPhone 16
 as the scripted check user and walks five pages: Workspaces, the Workspace
 page of `WS` (default smoke2), its first pipeline, its newest run, and
-`/stats`. It reads `/clavesa-ui/check-user` from SSM at run time with the
+that a typed `/stats` goes home. It reads `/clavesa-ui/check-user` from SSM at run time with the
 AWS CLI (`PROFILE`, default `personal`), takes the pool and the check
 client from `terraform output` (run `make hosted-init` once), signs in with
 `admin-initiate-auth` and puts the session in the page as `auth.ts` stores

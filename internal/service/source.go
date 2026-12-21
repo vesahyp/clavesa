@@ -1,8 +1,13 @@
 package service
 
 import (
+	"encoding/json"
+	"slices"
+	"time"
+
 	"errors"
 	"fmt"
+	"github.com/vesahyp/clavesa/internal/delta"
 	"os"
 	"path/filepath"
 	"sort"
@@ -135,6 +140,11 @@ func (s *Service) UpdateSource(name string, spec SourceSpec) (SourceSpec, error)
 // promotion, format inference from the URL/key filename, and
 // credential-reference validation against the registry.
 func (s *Service) normalizeSourceSpec(spec SourceSpec) (SourceSpec, error) {
+	// Filled on read, never stored (ADR-046 point 7).
+	spec.ProducerUpdatedAt = ""
+	if spec.Kind == sources.KindWorkspace {
+		return spec, nil
+	}
 	// s3:// URL shortcut — derive kind/bucket/prefix/format from the
 	// URL when the caller didn't fill those in explicitly. Bucket and
 	// prefix derivation is greedy: everything up to the last "/" is
@@ -236,9 +246,81 @@ func (s *Service) requireDatabricksForSource() error {
 	return nil
 }
 
-// ListSources returns every registered source, sorted by name.
+// ListSources returns every registered source, sorted by name. A
+// kind=workspace source carries its producer's last write when the
+// producer can be read (ADR-046 point 7).
 func (s *Service) ListSources() ([]SourceSpec, error) {
-	return s.sourceStore().List()
+	list, err := s.sourceStore().List()
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Kind != sources.KindWorkspace {
+			continue
+		}
+		if t := producerUpdatedAt(s.workspace, list[i].Workspace, list[i].Table); t != "" {
+			list[i].ProducerUpdatedAt = t
+		}
+	}
+	return list, nil
+}
+
+// ReadBy maps each table of this workspace (<schema>.<table>) to the other
+// workspaces in its workspaces root whose kind=workspace sources read it
+// (ADR-046 point 7). Empty without a workspaces root.
+func (s *Service) ReadBy() (map[string][]string, error) {
+	return readBy(s.workspace)
+}
+
+// ReadByFile is the published copy of ReadBy in a hosted tree, read when
+// the workspace has no workspaces root.
+const ReadByFile = ".clavesa/read-by.json"
+
+func readBy(root string) (map[string][]string, error) {
+	out := map[string][]string{}
+	// A published tree (the hosted UI) carries the answer the Mac found;
+	// it never scans a root, whatever the manifest says (review of
+	// v2.35.0, finding 4).
+	if b, err := os.ReadFile(filepath.Join(root, ReadByFile)); err == nil {
+		_ = json.Unmarshal(b, &out)
+		return out, nil
+	}
+	if workspace.WorkspacesRoot(root) == "" {
+		return out, nil
+	}
+	m, err := workspace.Load(root)
+	if err != nil || m == nil {
+		return out, err
+	}
+	for _, c := range workspace.RootWorkspaces(root) {
+		list, err := sources.New(c.Path).List()
+		if err != nil {
+			continue
+		}
+		for _, src := range list {
+			if src.Kind == sources.KindWorkspace && src.Workspace == m.Name && !slices.Contains(out[src.Table], c.Manifest.Name) {
+				out[src.Table] = append(out[src.Table], c.Manifest.Name)
+			}
+		}
+	}
+	for _, v := range out {
+		slices.Sort(v)
+	}
+	return out, nil
+}
+
+// producerUpdatedAt is the last commit time of a kind=workspace source's
+// table in its producer's local warehouse, or "" when it cannot be read.
+func producerUpdatedAt(root, ws, table string) string {
+	prod, err := workspace.FindProducer(root, ws)
+	if err != nil || workspace.LoadWarehouse(prod.Path) != workspace.WarehouseLocal {
+		return ""
+	}
+	state, err := delta.ReadTableStateFromPath(prod.LocalTableDir(table))
+	if err != nil || state == nil || len(state.Commits) == 0 || state.Commits[0].TimestampMs <= 0 {
+		return ""
+	}
+	return time.UnixMilli(state.Commits[0].TimestampMs).UTC().Format(time.RFC3339)
 }
 
 // GetSource reads one source by name.
@@ -464,6 +546,10 @@ func (s *Service) resolveSourceForAttach(name string) (kind string, resolved map
 		// Like http: the legacy sentinel, resolved at run / orchestration
 		// time, so a credential or site_url edit flows through.
 		return sources.KindSearchConsole, nil, "sources." + spec.Name, nil
+	case sources.KindWorkspace:
+		// Like http: resolved at run / orchestration time through the
+		// workspaces root (ADR-046 point 7).
+		return sources.KindWorkspace, nil, "sources." + spec.Name, nil
 	default:
 		return "", nil, "", fmt.Errorf("source %q kind %q not supported", name, spec.Kind)
 	}

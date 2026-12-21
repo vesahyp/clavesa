@@ -400,6 +400,49 @@ func TestEmit_ExternalBuckets(t *testing.T) {
 	}
 }
 
+// TestEmit_ForeignTables: a kind=workspace source's Glue table is readable
+// (ADR-046 point 7), and only that table of the producer's database.
+func TestEmit_ForeignTables(t *testing.T) {
+	t.Parallel()
+	p := twoTransforms()
+	p.ForeignTables = []ForeignTable{{Table: "clavesa_producer__traffic.daily", Bucket: "producer-clavesa"}}
+	out, err := Emit(p)
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	read := out[strings.Index(out, `Sid = "GlueCatalogRead"`):]
+	read = read[:strings.Index(read, "]},")]
+	for _, w := range []string{
+		`"arn:aws:glue:*:*:database/clavesa_producer__traffic"`,
+		`"arn:aws:glue:*:*:table/clavesa_producer__traffic/daily"`,
+	} {
+		if !strings.Contains(read, w) {
+			t.Errorf("GlueCatalogRead missing %q\n%s", w, read)
+		}
+	}
+	if strings.Contains(out, "table/clavesa_producer__traffic/*") {
+		t.Error("the grant covers the producer's whole database")
+	}
+	// S3: that table's own location only (review of v2.35.0, finding 1).
+	for _, w := range []string{
+		`data "aws_glue_catalog_table" "clavesa_foreign_0" {`,
+		`database_name = "clavesa_producer__traffic"`,
+		`clavesa_foreign_0_prefix = trimsuffix(trimprefix(data.aws_glue_catalog_table.clavesa_foreign_0.storage_descriptor[0].location, "s3://producer-clavesa/"), "/")`,
+		`"arn:aws:s3:::producer-clavesa/${local.clavesa_foreign_0_prefix}/*"`,
+		`Action = ["s3:ListBucket"], Resource = ["arn:aws:s3:::producer-clavesa"]`,
+		`Condition = { StringLike = { "s3:prefix" = [local.clavesa_foreign_0_prefix, "${local.clavesa_foreign_0_prefix}/*"] } }`,
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output missing %q", w)
+		}
+	}
+	for _, bad := range []string{`"arn:aws:s3:::producer-clavesa/*"`, `Sid = "S3ReadExternal"`} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the producer's whole bucket is granted: %s", bad)
+		}
+	}
+}
+
 // TestEmit_NoExternalBuckets asserts the S3ReadExternal Statement is
 // omitted entirely when ExternalBuckets is empty — most pipelines read
 // nothing outside the workspace bucket, and an empty Resource array

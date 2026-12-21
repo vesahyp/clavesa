@@ -12,13 +12,15 @@
  */
 
 import { stamp } from "@/lib/clock";
-import { Suspense, lazy, useMemo } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDuration, formatRelative } from "@/lib/format";
-import { useWorkspaceSummary, type Run } from "@/lib/queries";
+import { useWorkspaceSummary, type LineageResponse, type NodeRun, type Run } from "@/lib/queries";
+import type { PipelineGraph } from "@/types/pipeline";
+import { PipelineSteps } from "./PipelineSteps";
 import { runIsFailed } from "@/lib/runStatus";
 import { SERIES_COLORS, formatUsd } from "@/lib/summary";
 import { cn } from "@/lib/utils";
@@ -49,13 +51,22 @@ export function PipelinePhoneView({
   loading,
   isLocal,
   onOpenRun,
+  graph,
+  lineage,
+  nodeRuns,
 }: {
   dir: string;
   runs: Run[];
   loading: boolean;
   isLocal: boolean;
   onOpenRun: (runId: string) => void;
+  graph?: PipelineGraph | null;
+  lineage?: LineageResponse;
+  nodeRuns?: NodeRun[];
 }) {
+  const hasSteps = (graph?.nodes.length ?? 0) > 0;
+  // Steps first when the pipeline has nodes; nothing is remembered.
+  const [tab, setTab] = useState<"steps" | "runs">(hasSteps ? "steps" : "runs");
   const newestFirst = useMemo(
     () => [...runs].sort((a, b) => b.started_at.localeCompare(a.started_at)),
     [runs],
@@ -91,6 +102,31 @@ export function PipelinePhoneView({
 
   return (
     <div className="space-y-4" data-testid="pipeline-phone-view">
+      {hasSteps && (
+        <div role="tablist" className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1 text-sm">
+          {(["steps", "runs"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              data-testid={`phone-tab-${t}`}
+              onClick={() => setTab(t)}
+              className={cn(
+                "rounded px-3 py-1.5 font-medium capitalize",
+                tab === t ? "bg-background text-foreground shadow-sm" : "text-muted-foreground",
+              )}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
+      {hasSteps && tab === "steps" && graph && (
+        <PipelineSteps dir={dir} graph={graph} lineage={lineage} nodeRuns={nodeRuns ?? []} />
+      )}
+      {(!hasSteps || tab === "runs") && (
+        <div className="space-y-4" data-testid="pipeline-phone-runs-view">
       <Card data-testid="pipeline-phone-duration-chart">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">Duration per run</CardTitle>
@@ -240,6 +276,8 @@ export function PipelinePhoneView({
           </ul>
         </CardContent>
       </Card>
+        </div>
+      )}
     </div>
   );
 }

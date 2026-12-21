@@ -60,6 +60,7 @@ func newSourceRegisterCmd() *cobra.Command {
 	var manageNotifications bool
 	var noTrigger bool
 	var readOptions map[string]string
+	var wsName string
 
 	cmd := &cobra.Command{
 		Use:     "register <name>",
@@ -95,6 +96,14 @@ credential (clavesa credential connect-google). The first run imports the
 16 months the API keeps unless --start-from gives a date (YYYY-MM-DD):
 
   clavesa source add search --kind search-console --site-url sc-domain:example.com --credentials gsc
+
+An output table of another workspace takes --kind workspace, the
+producing workspace's name in --workspace-name and its <schema>.<table> in
+--table. The producer is found in the workspaces root (workspaces_root in
+clavesa.json, or $CLAVESA_WORKSPACES_ROOT): a directory of workspaces or
+links to them. It is read in place, never copied:
+
+  clavesa source add daily --workspace-name other-ws --table traffic.daily
 
 --format is inferred from the trailing filename when omitted. Pass
 --attach <pipeline-dir> --to <transform> [--as <alias>] to attach the
@@ -132,6 +141,10 @@ Local runs fall back to listing (no queue), with identical results.`,
 				Endpoint:                  endpoint,
 				SiteURL:                   siteURL,
 				SearchType:                searchType,
+				Workspace:                 wsName,
+			}
+			if wsName != "" && spec.Kind == "" {
+				spec.Kind = sources.KindWorkspace
 			}
 			if siteURL != "" && spec.Kind == "" {
 				spec.Kind = sources.KindSearchConsole
@@ -180,7 +193,7 @@ Local runs fall back to listing (no queue), with identical results.`,
 			if err != nil {
 				return err
 			}
-			if stored.Kind == sources.KindSearchConsole {
+			if stored.Kind == sources.KindSearchConsole || stored.Kind == sources.KindWorkspace {
 				fmt.Printf("Registered source %s (%s)\n", stored.Name, stored.Kind)
 			} else {
 				fmt.Printf("Registered source %s (%s, %s)\n", stored.Name, stored.Kind, stored.Format)
@@ -197,6 +210,8 @@ Local runs fall back to listing (no queue), with identical results.`,
 				fmt.Printf("  prefix: %s\n", stored.Prefix)
 			case sources.KindUnityCatalog:
 				fmt.Printf("  table:  %s\n", stored.Table)
+			case sources.KindWorkspace:
+				fmt.Printf("  table:  %s of workspace %s\n", stored.Table, stored.Workspace)
 			}
 
 			if attach != "" {
@@ -216,12 +231,13 @@ Local runs fall back to listing (no queue), with identical results.`,
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "URL shorthand: https://… for kind=http, s3://… for kind=s3, uc://catalog.schema.table for kind=unity-catalog, kinesis://<stream> for kind=kinesis")
-	cmd.Flags().StringVar(&kind, "kind", "", "source kind (http, s3, unity-catalog, kinesis, search-console); inferred from --from when omitted")
+	cmd.Flags().StringVar(&kind, "kind", "", "source kind (http, s3, unity-catalog, kinesis, search-console, workspace); inferred from --from when omitted")
+	cmd.Flags().StringVar(&wsName, "workspace-name", "", "kind=workspace: the producing workspace's name (from its clavesa.json)")
 	cmd.Flags().StringVar(&stream, "stream", "", "Kinesis data stream name (kind=kinesis)")
 	cmd.Flags().StringVar(&region, "region", "", "Kinesis stream region (kind=kinesis); default is the deploy region")
 	cmd.Flags().StringVar(&startingPosition, "starting-position", "", "kind=kinesis: TRIM_HORIZON (default, oldest record) or LATEST")
 	cmd.Flags().StringVar(&endpoint, "endpoint", "", "kind=kinesis: endpoint URL override (LocalStack)")
-	cmd.Flags().StringVar(&table, "table", "", "Unity Catalog table <catalog>.<schema>.<table> (kind=unity-catalog; needs clavesa workspace connect databricks)")
+	cmd.Flags().StringVar(&table, "table", "", "Unity Catalog table <catalog>.<schema>.<table> (kind=unity-catalog; needs clavesa workspace connect databricks), or <schema>.<table> of the producing workspace (kind=workspace)")
 	cmd.Flags().StringVar(&siteURL, "site-url", "", "kind=search-console: the Search Console property, sc-domain:<domain> or an http(s):// URL prefix")
 	cmd.Flags().StringVar(&searchType, "search-type", "", "kind=search-console: web (default), image, video, news or discover")
 	cmd.Flags().StringVar(&bucket, "bucket", "", "S3 bucket name (kind=s3)")
@@ -470,6 +486,9 @@ func newSourceListCmd() *cobra.Command {
 				}
 				if s.Kind == sources.KindUnityCatalog {
 					location = sources.UCScheme + s.Table
+				}
+				if s.Kind == sources.KindWorkspace {
+					location = s.Workspace + ":" + s.Table
 				}
 				if s.Kind == sources.KindKinesis {
 					location = sources.KinesisScheme + s.Stream

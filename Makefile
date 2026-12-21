@@ -408,11 +408,11 @@ segment-props-reference: ## The counts of make hosted-segment-props-check counte
 	for ws in $$(jq -r '.workspaces | keys[]' $$out/counts.json); do aws s3 cp "s3://clavesa-ui-data-$$acct/summaries/$$ws.json" "$$tmp/$$ws.json" --profile $(or $(PROFILE),personal) --only-show-errors; done; \
 	python3 -I scripts/segment-props-reference.py "$$tmp" "$$out/counts.json"; rm -rf "$$tmp"
 
-hosted-ws-check: ## Hosted UI: one workspace as an admin on an iPhone 16 (check user in group all for the run only): listed with a summary, then overview, pipelines, the pipeline, its newest run, dashboards, a dashboard, and every other sidebar page → .shots/ws/<WS>/ (WS=<name>, PIPELINE, DASHBOARD, OUT, BASE_URL, PROFILE=personal)
+hosted-ws-check: ## One workspace on an iPhone 16 as an admin (ADR-046): listed, then overview, inputs (the registry), pipelines, the pipeline's Steps and a step's code, its newest run, outputs (tables with row counts) and a table's rows, dashboards, a dashboard, the More sheet and each More page; the bottom bar is the five sections and More on every page; hosted with the check user in group all for the run only, LOCAL=1 WS_DIR=<root> on `clavesa ui --workspaces` with the dev build → .shots/ws/<WS>/ (WS=<name>, PIPELINE, DASHBOARD, TABLE, OUT, BASE_URL, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/hosted-ws-check.mjs
 
-hosted-home-check: ## Hosted UI: the home page and its headlines (ADR-045) on an iPhone 16, as an admin (check user in group all for the run only) and as the check user with only its own groups: no other workspace listed, 404 on another's headlines → OUT (default .shots/home/; HEADLINES="site-traffic", BASE_URL, PROFILE=personal)
+hosted-home-check: ## The home page (ADR-046: workspace health only) on an iPhone 16: every listed workspace has a health card and no widget, a card opens its workspace, HEADLINES workspaces show headlines on their own overview; hosted as an admin (check user in group all for the run only) and as the check user with only its own groups (no other workspace listed, 404 on another's headlines); LOCAL=1 WS_DIR=<root> runs it on `clavesa ui --workspaces` with the dev build → OUT (default .shots/home/; HEADLINES="site-traffic", BASE_URL, PROFILE=personal)
 	cd ui && npx playwright install chromium
 	node ui/scripts/hosted-home-check.mjs
 

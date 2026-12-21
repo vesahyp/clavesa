@@ -177,6 +177,24 @@ def _ast_rewrite_last_expr(source: str) -> tuple[ast.Module, bool]:
     return tree, True
 
 
+def _binary_as_base64(df):
+    """Top-level binary columns as base64 strings (runner.py has the same
+    helper): pandas' to_json cannot write raw bytes."""
+    fields = df.schema.fields
+    if not any(f.dataType.typeName() == "binary" for f in fields):
+        return df
+    from pyspark.sql import functions as F
+
+    return df.select(
+        *[
+            F.base64(F.col(f"`{f.name}`")).alias(f.name)
+            if f.dataType.typeName() == "binary"
+            else F.col(f"`{f.name}`")
+            for f in fields
+        ]
+    )
+
+
 def _render_value(spark, value: Any) -> dict:
     """Turn the cell's last-expression value into a CellResult `display` dict.
 
@@ -202,7 +220,7 @@ def _render_value(spark, value: Any) -> dict:
             df = value
         columns = list(df.columns)
         column_types = [f.dataType.simpleString() for f in df.schema.fields]
-        pdf = df.toPandas()
+        pdf = _binary_as_base64(df).toPandas()
         records = json.loads(pdf.to_json(orient="records", date_format="iso"))
         rows = [[r.get(c) for c in columns] for r in records]
         text_repr = pdf.to_string(index=False)

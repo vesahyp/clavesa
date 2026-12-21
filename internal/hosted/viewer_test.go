@@ -34,7 +34,7 @@ func TestViewerFromClaims(t *testing.T) {
 
 // TestPerWorkspaceViewers (ADR-035): through the Lambda's own entry, a
 // viewer lists and opens only their workspaces; any other answers 404 as
-// if it did not exist; /api/stats is for "all" only; no groups sees
+// if it did not exist; there is no /api/stats (ADR-046); no groups sees
 // nothing.
 func TestPerWorkspaceViewers(t *testing.T) {
 	reg, err := ParseRegistry([]byte(testRegistry)) // web-traffic and smoke2

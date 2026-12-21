@@ -19,6 +19,7 @@
  * render as a non-link <code> chip with the source node id.
  */
 
+import { runtimeConfig } from "@/lib/runtimeConfig";
 import { useMemo } from "react";
 import { NavLink } from "react-router-dom";
 import { ArrowRight, Database } from "lucide-react";
@@ -163,6 +164,29 @@ function LineageEdgeRow({ edge, direction, database }: LineageEdgeRowProps) {
   // it's the consumer. We compute (a) what to label the row with and (b)
   // whether the row links to a catalog table or is a non-link chip.
   const isUpstream = direction === "upstream";
+  // Another workspace's table (ADR-046 point 7): its name and table, a
+  // link to that workspace where the server serves several.
+  if (isUpstream && edge.from_workspace) {
+    const label = (
+      <>
+        <span className="font-mono text-xs">{edge.from_workspace}</span>
+        <span className="font-mono text-xs text-muted-foreground"> · {edge.via_table}</span>
+      </>
+    );
+    return runtimeConfig.mode !== "local" ? (
+      <a
+        data-testid="lineage-from-workspace"
+        href={`/w/${encodeURIComponent(edge.from_workspace)}/`}
+        className="flex min-h-11 min-w-0 items-center gap-1 rounded-md border-l-2 border-l-emerald-500/60 px-2.5 py-1 hover:bg-muted/50 md:min-h-0"
+      >
+        {label}
+      </a>
+    ) : (
+      <span data-testid="lineage-from-workspace" className="flex min-h-11 min-w-0 items-center gap-1 border-l-2 border-l-emerald-500/60 px-2.5 py-1 md:min-h-0">
+        {label}
+      </span>
+    );
+  }
   const otherType = isUpstream ? edge.from_type : edge.to_type;
   const otherNode = isUpstream ? edge.from_node : edge.to_node;
   // Cross-pipeline edges (ADR-016 slice 2) carry from_pipeline /

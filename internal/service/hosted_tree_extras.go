@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/vesahyp/clavesa/internal/sources"
 )
 
 // hostedTreeExtras are the tree-copy files of parity slice 4 (ADR-033):
@@ -30,7 +31,7 @@ func hostedTreeExtras(root string) ([]HostedTreeFile, error) {
 			if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") || hostedTreeDenied(name) {
 				continue
 			}
-			body, err := hostedSourceBody(filepath.Join(root, ".clavesa", "sources", name))
+			body, err := hostedSourceBody(root, filepath.Join(root, ".clavesa", "sources", name))
 			if err != nil {
 				return nil, fmt.Errorf("source %s: %w", name, err)
 			}
@@ -48,6 +49,16 @@ func hostedTreeExtras(root string) ([]HostedTreeFile, error) {
 		}
 	}
 
+	// Who reads this workspace's tables (ADR-046 point 7): the hosted UI
+	// has no workspaces root to scan.
+	if rb, err := readBy(root); err == nil && len(rb) > 0 {
+		body, err := json.MarshalIndent(rb, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, HostedTreeFile{Key: ReadByFile, Body: append(body, '\n')})
+	}
+
 	req := filepath.Join(root, ".clavesa", "runner-requirements.txt")
 	if fi, err := os.Lstat(req); err == nil && fi.Mode().IsRegular() {
 		files = append(files, HostedTreeFile{Key: ".clavesa/runner-requirements.txt", Path: req})
@@ -56,8 +67,9 @@ func hostedTreeExtras(root string) ([]HostedTreeFile, error) {
 }
 
 // hostedSourceBody is a source spec with its URL's query string and
-// fragment removed.
-func hostedSourceBody(path string) ([]byte, error) {
+// fragment removed. A kind=workspace source carries its producer's last
+// write (ADR-046 point 7), which the hosted UI cannot read for itself.
+func hostedSourceBody(root, path string) ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -74,10 +86,16 @@ func hostedSourceBody(path string) ([]byte, error) {
 			delete(m, "url")
 		}
 	}
+	if m["kind"] == sources.KindWorkspace {
+		ws, _ := m["workspace"].(string)
+		table, _ := m["table"].(string)
+		if t := producerUpdatedAt(root, ws, table); t != "" {
+			m["producer_updated_at"] = t
+		}
+	}
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	return append(out, '\n'), nil
 }
-

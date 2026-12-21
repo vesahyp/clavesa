@@ -42,6 +42,9 @@ const CatalogTable = z.object({
   table_type: z.string().optional().default(""),
   columns: z.array(CatalogColumn).default([]),
   update_time: z.string().nullish(),
+  // Local tables only; cloud tables and old servers omit them.
+  size_bytes: z.number().nullish().catch(undefined),
+  row_count: z.number().nullish().catch(undefined),
 });
 export type CatalogTable = z.infer<typeof CatalogTable>;
 

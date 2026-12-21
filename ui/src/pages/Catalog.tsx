@@ -10,6 +10,7 @@
  * are reachable via /pipelines but no longer the home.
  */
 
+import { TableSizeText } from "@/components/TableSizeText";
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -143,6 +144,7 @@ const columns = [
           {kind && (
             <span className="text-xs italic text-muted-foreground">{kind}</span>
           )}
+          <TableSizeText table={t} />
         </div>
       );
     },
@@ -478,7 +480,7 @@ export function groupByCatalog(tables: CatalogTable[]): CatalogGroup[] {
 }
 
 const CATALOG_CHROME: PageChrome = {
-  breadcrumbs: [{ label: "Catalog", to: catalogPath }],
+  breadcrumbs: [{ label: "Outputs", to: catalogPath }],
 };
 
 export function Catalog() {

@@ -21,6 +21,9 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RegistryList } from "@/pages/RegistryList";
+import { runtimeConfig } from "@/lib/runtimeConfig";
+import { stamp } from "@/lib/clock";
+import { formatRelative } from "@/lib/format";
 import {
   deleteSource,
   registerSource,
@@ -54,7 +57,7 @@ export function Sources() {
   useChrome(
     useMemo(
       () => ({
-        breadcrumbs: [{ label: "Sources", to: "/sources" }],
+        breadcrumbs: [{ label: "Inputs", to: "/sources" }],
         trailing: readOnly ? undefined : (
           <Button
             size="sm"
@@ -214,10 +217,14 @@ function SourceForm({
   const credList = useCredentials();
   // "url" covers every kind the URL field infers (http, s3, uc, kinesis);
   // Search Console has no URL and gets its own fields.
-  const [formKind, setFormKind] = useState<"url" | "search-console">(
-    editing?.kind === "search-console" ? "search-console" : "url",
+  const [formKind, setFormKind] = useState<"url" | "search-console" | "workspace">(
+    editing?.kind === "search-console" ? "search-console" : editing?.kind === "workspace" ? "workspace" : "url",
   );
   const isGSC = formKind === "search-console";
+  // kind=workspace (ADR-046 point 7): another workspace's output table.
+  const isWS = formKind === "workspace";
+  const [producer, setProducer] = useState(editing?.workspace ?? "");
+  const [producerTable, setProducerTable] = useState(editing?.kind === "workspace" ? editing.table : "");
   const [siteURL, setSiteURL] = useState(editing?.site_url ?? "");
   const [searchType, setSearchType] = useState(editing?.search_type || "web");
   const [gscStartFrom, setGscStartFrom] = useState(
@@ -226,7 +233,25 @@ function SourceForm({
   const googleCreds = (credList.data?.credentials ?? []).filter(
     (c) => c.kind === "google-oauth",
   );
-  const canSubmit = isGSC ? !!(name && siteURL && credentials) : !!(name && url);
+  const canSubmit = isGSC
+    ? !!(name && siteURL && credentials)
+    : isWS
+      ? !!(name && producer && producerTable)
+      : !!(name && url);
+
+  async function submitWorkspace() {
+    setBusy(true);
+    try {
+      const payload = { name, kind: "workspace", workspace: producer.trim(), table: producerTable.trim() };
+      const stored = isEdit ? await updateSource(name, payload) : await registerSource(payload);
+      toast.success(`${isEdit ? "Updated" : "Registered"} ${stored.name} (${stored.kind})`);
+      onDone();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submitSearchConsole() {
     setBusy(true);
@@ -255,6 +280,10 @@ function SourceForm({
     if (!canSubmit) return;
     if (isGSC) {
       await submitSearchConsole();
+      return;
+    }
+    if (isWS) {
+      await submitWorkspace();
       return;
     }
     setBusy(true);
@@ -313,13 +342,14 @@ function SourceForm({
           <label className="text-xs text-muted-foreground">Source:</label>
           <NativeSelect
             value={formKind}
-            onChange={(e) => setFormKind(e.target.value as "url" | "search-console")}
+            onChange={(e) => setFormKind(e.target.value as "url" | "search-console" | "workspace")}
             disabled={busy || isEdit}
             className="h-auto w-auto px-2 shadow-none"
             data-testid="source-kind-select"
           >
             <option value="url">URL (http, s3, uc, kinesis)</option>
             <option value="search-console">Google Search Console</option>
+            <option value="workspace">Another workspace&apos;s table</option>
           </NativeSelect>
         </div>
         <div className="grid gap-3 sm:grid-cols-[180px_1fr_auto]">
@@ -330,7 +360,26 @@ function SourceForm({
             disabled={busy || isEdit}
             data-testid="source-name-input"
           />
-          {isGSC ? (
+          {isWS ? (
+            <div className="grid gap-2 sm:grid-cols-2" data-testid="workspace-source-fields">
+              <Input
+                placeholder="workspace name (its clavesa.json)"
+                value={producer}
+                onChange={(e) => setProducer(e.target.value)}
+                disabled={busy}
+                className="font-mono"
+                data-testid="source-workspace-input"
+              />
+              <Input
+                placeholder="schema.table"
+                value={producerTable}
+                onChange={(e) => setProducerTable(e.target.value)}
+                disabled={busy}
+                className="font-mono"
+                data-testid="source-table-input"
+              />
+            </div>
+          ) : isGSC ? (
             <Input
               placeholder="sc-domain:example.com  or  https://www.example.com/"
               value={siteURL}
@@ -748,11 +797,14 @@ function SourceRow({
                         ? `kinesis://${spec.stream}`
                         : spec.kind === "search-console"
                           ? `${spec.site_url} (${spec.search_type || "web"}, from ${spec.start_from || "all"})`
-                          : spec.url
+                          : spec.kind === "workspace"
+                            ? `${spec.workspace} · ${spec.table}`
+                            : spec.url || [spec.bucket, spec.prefix, spec.table, spec.stream].filter(Boolean).join(" ")
                 }
                 query={query}
               />
             </code>
+            {spec.kind === "workspace" && <ProducerFreshness spec={spec} />}
           </div>
           {/* Read-only (hosted, ADR-033): a preview reads the raw source,
               which runs on the Mac. */}
@@ -903,5 +955,27 @@ function EmptyState({ onAdd }: { onAdd: () => void }) {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** The producer's last write of a kind=workspace source (ADR-046 point 7),
+ *  with a link to the producing workspace where the server serves several. */
+function ProducerFreshness({ spec }: { spec: SourceSpec }) {
+  const multi = runtimeConfig.mode !== "local";
+  return (
+    <span data-testid="source-producer" className="mt-0.5 block text-xs text-muted-foreground">
+      {spec.producer_updated_at ? (
+        <span title={stamp(spec.producer_updated_at)}>Updated {formatRelative(spec.producer_updated_at)} by </span>
+      ) : (
+        <>No table yet in </>
+      )}
+      {multi ? (
+        <a href={`/w/${encodeURIComponent(spec.workspace)}/`} className="font-mono underline-offset-2 hover:underline">
+          {spec.workspace}
+        </a>
+      ) : (
+        <span className="font-mono">{spec.workspace}</span>
+      )}
+    </span>
   );
 }

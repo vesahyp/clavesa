@@ -26,6 +26,11 @@ type Edge struct {
 	FromPipeline string `json:"from_pipeline,omitempty"`
 	ToPipeline   string `json:"to_pipeline,omitempty"`
 
+	// FromWorkspace names the producing workspace when the edge crosses
+	// a workspace boundary: a kind=workspace source (ADR-046 point 7),
+	// whose table, <schema>.<table> there, is in ViaTable.
+	FromWorkspace string `json:"from_workspace,omitempty"`
+
 	// ToTable is the consumer's own output table id —
 	// `<consumer_db>.<consumer_node>__default`. Only set when the
 	// edge crosses a pipeline boundary downstream.

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -376,8 +378,12 @@ func HostedTreeFiles(root string, pipelineDirs []string) ([]HostedTreeFile, erro
 	if err != nil {
 		return nil, err
 	}
+	manifest, err := hostedManifest(filepath.Join(root, "clavesa.json"))
+	if err != nil {
+		return nil, err
+	}
 	files := []HostedTreeFile{
-		{Key: "clavesa.json", Path: filepath.Join(root, "clavesa.json")},
+		manifest,
 		{Key: ".clavesa/environment.json", Body: append(env, '\n')},
 	}
 	// Dashboard specs (ADR-034): the canonical .clavesa/dashboards/ and the
@@ -436,13 +442,83 @@ func HostedTreeFiles(root string, pipelineDirs []string) ([]HostedTreeFile, erro
 			if !keep {
 				continue
 			}
+			// A .tf file can hold a source URL with a key in its query
+			// (an http source's descriptor in orchestration.tf): every
+			// http(s) URL leaves without query, fragment and user info.
+			body, err := os.ReadFile(filepath.Join(root, rel, name))
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", filepath.Join(rel, name), err)
+			}
 			files = append(files, HostedTreeFile{
 				Key:  filepath.ToSlash(filepath.Join(rel, name)),
-				Path: filepath.Join(root, rel, name),
+				Body: []byte(redactURLs(string(body))),
 			})
+		}
+		// The steps' code that the .tf files name with file(): sql/*.sql
+		// and transforms/*.py, one level deep, so the read-only Steps view
+		// shows it (ADR-046 point 5). Code, no data and no secret.
+		for _, sub := range []struct{ dir, ext string }{{"sql", ".sql"}, {"transforms", ".py"}} {
+			ents, err := os.ReadDir(filepath.Join(root, rel, sub.dir))
+			if err != nil {
+				continue
+			}
+			for _, e := range ents {
+				name := e.Name()
+				if !e.Type().IsRegular() || !strings.HasSuffix(name, sub.ext) || hostedTreeDenied(name) {
+					continue
+				}
+				files = append(files, HostedTreeFile{
+					Key:  filepath.ToSlash(filepath.Join(rel, sub.dir, name)),
+					Path: filepath.Join(root, rel, sub.dir, name),
+				})
+			}
 		}
 	}
 	return files, nil
+}
+
+// hostedManifest is clavesa.json as the tree copy carries it: without
+// workspaces_root, a path on the Mac that the hosted reader must not
+// follow (review of v2.35.0, finding 4). Read-by goes in ReadByFile.
+func hostedManifest(path string) (HostedTreeFile, error) {
+	f := HostedTreeFile{Key: "clavesa.json", Path: path}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return f, nil // the reader reports a missing manifest, as before
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return f, nil
+	}
+	if _, ok := m["workspaces_root"]; !ok {
+		return f, nil
+	}
+	delete(m, "workspaces_root")
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return f, err
+	}
+	return HostedTreeFile{Key: "clavesa.json", Body: append(out, '\n')}, nil
+}
+
+// tfURL is an http(s) URL in a quoted Terraform string.
+var tfURL = regexp.MustCompile(`https?://[^"\s]+`)
+
+// redactURLs removes the query string, fragment and user info of every
+// http(s) URL in text, where an API key or a signature could sit. The
+// deployed pipeline keeps the full URL; only the hosted copy loses it.
+func redactURLs(text string) string {
+	return tfURL.ReplaceAllStringFunc(text, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "https://redacted"
+		}
+		if u.RawQuery == "" && u.Fragment == "" && u.User == nil && !u.ForceQuery {
+			return raw
+		}
+		u.RawQuery, u.Fragment, u.User, u.ForceQuery = "", "", nil, false
+		return u.String()
+	})
 }
 
 // HostedTreeStore is the S3 seam of the tree upload. Tests swap it via

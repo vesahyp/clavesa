@@ -157,6 +157,12 @@ type CatalogTable struct {
 	TableType           string          `json:"table_type,omitempty"`
 	Columns             []CatalogColumn `json:"columns"`
 	UpdateTime          *time.Time      `json:"update_time,omitempty"`
+	// SizeBytes is the total size of the table's live data files and
+	// RowCount its exact row count, both from the Delta log (ADR-046). Set
+	// for local tables; omitted for cloud tables (reading them costs one more
+	// S3 pass per table) and when the log does not pin them down.
+	SizeBytes *int64 `json:"size_bytes,omitempty"`
+	RowCount  *int64 `json:"row_count,omitempty"`
 }
 
 // CatalogResponse is the body of GET /workspace/tables.

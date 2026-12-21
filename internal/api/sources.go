@@ -22,6 +22,9 @@ type SourceRegistry interface {
 	DeleteSource(name string, force bool) error
 	AttachSource(dir, name, toNode, alias string) error
 	PreviewRegistrySource(ctx context.Context, name string, offset, limit int) (*preview.PreviewResult, error)
+	// ReadBy maps each table of this workspace (<schema>.<table>) to the
+	// workspaces in the workspaces root that read it (ADR-046 point 7).
+	ReadBy() (map[string][]string, error)
 }
 
 // SourceSpec mirrors sources.Spec / service.SourceSpec at the api
@@ -46,6 +49,8 @@ type SourceSpec struct {
 	Endpoint                  string   `json:"endpoint,omitempty"`
 	SiteURL                   string   `json:"site_url,omitempty"`
 	SearchType                string   `json:"search_type,omitempty"`
+	Workspace                 string   `json:"workspace,omitempty"`
+	ProducerUpdatedAt         string   `json:"producer_updated_at,omitempty"`
 }
 
 // SourceUsage names a pipeline that references the source. Returned in
@@ -75,6 +80,21 @@ func (h *SourcesHandler) RegisterRoutes(mux httputil.Router) {
 	mux.HandleFunc("PUT /sources/{name}", h.update)
 	mux.HandleFunc("DELETE /sources/{name}", h.delete)
 	mux.HandleFunc("POST /sources/{name}/attach", h.attach)
+	mux.HandleFunc("GET /read-by", h.readBy)
+}
+
+// readBy answers {"tables": {"<schema>.<table>": ["<workspace>", ...]}}:
+// the other workspaces whose kind=workspace sources read this one's tables.
+func (h *SourcesHandler) readBy(w http.ResponseWriter, r *http.Request) {
+	m, err := h.svc.ReadBy()
+	if err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "read by: "+err.Error())
+		return
+	}
+	if m == nil {
+		m = map[string][]string{}
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{"tables": m})
 }
 
 type sourcesListResponse struct {

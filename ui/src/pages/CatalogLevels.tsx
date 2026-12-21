@@ -28,6 +28,7 @@ import { ListSearch } from "@/components/ListSearch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCatalogTables, type CatalogTable } from "@/lib/queries";
 import { displayTableName } from "@/lib/format";
+import { TableSizeText, hasTableSize } from "@/components/TableSizeText";
 import { catalogPath } from "@/lib/runtimeConfig";
 import { cn } from "@/lib/utils";
 import {
@@ -142,9 +143,13 @@ function TableRows({ tables }: { tables: CatalogTable[] }) {
             name={displayTableName(t)}
             meta={
               <>
-                <span className="flex items-center gap-1">
-                  <RowsCell table={t} /> rows
-                </span>
+                {hasTableSize(t) ? (
+                  <TableSizeText table={t} />
+                ) : (
+                  <span className="flex items-center gap-1">
+                    <RowsCell table={t} /> rows
+                  </span>
+                )}
                 <span className="flex items-center gap-1">
                   updated <UpdatedCell table={t} />
                 </span>
@@ -177,7 +182,9 @@ function TableRows({ tables }: { tables: CatalogTable[] }) {
                 </td>
                 <td className="px-4 py-2 font-mono text-xs text-muted-foreground">{t.table_type || "—"}</td>
                 <td className="px-4 py-2 text-xs text-muted-foreground">{t.columns.length ? plural(t.columns.length, "column") : "—"}</td>
-                <td className="px-4 py-2"><RowsCell table={t} /></td>
+                <td className="px-4 py-2">
+                  {hasTableSize(t) ? <TableSizeText table={t} /> : <RowsCell table={t} />}
+                </td>
                 <td className="px-4 py-2"><UpdatedCell table={t} /></td>
               </tr>
             ))}
@@ -204,7 +211,7 @@ export function CatalogLevels() {
     useMemo<PageChrome>(
       () => ({
         breadcrumbs: [
-          { label: "Catalog", to: catalogPath },
+          { label: "Outputs", to: catalogPath },
           ...(catalog ? [{ label: catalog, to: levelHref(catalog) }] : []),
           ...(catalog && schema ? [{ label: schema, to: levelHref(catalog, schema) }] : []),
         ],

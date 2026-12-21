@@ -65,6 +65,13 @@ func workspaceShortHash(workspaceRoot string) string {
 	if err != nil {
 		abs = workspaceRoot
 	}
+	// One workspace, one metastore, whatever path names it: a workspace
+	// reached through a symlink (a root of links, clavesa ui --workspaces)
+	// must find the metastore that its real path started, or the second
+	// one fails on the Derby lock of the same warehouse.
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
 	sum := sha256.Sum256([]byte(abs))
 	return hex.EncodeToString(sum[:])[:12]
 }

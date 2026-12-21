@@ -27,13 +27,18 @@ type DrillSnapshot struct {
 	// Snapshots is each table's newest SnapshotLimit Delta snapshots,
 	// keyed by "<database>.<table>".
 	Snapshots map[string]*observability.SnapshotsResult `json:"snapshots,omitempty"`
+	// Samples is the first DrillSampleRows rows of each output table, in the
+	// body GET /data/table gives, keyed by "<database>.<table>" (ADR-046
+	// point 4). The size in bytes and the row count of each table are in
+	// Catalog (size_bytes, row_count).
+	Samples map[string]*observability.SampleTableResult `json:"samples,omitempty"`
 	// Widgets is each dashboard dataset's result, keyed by
 	// DashboardWidgetKey(dir, dataset SQL).
 	Widgets map[string]*observability.QueryResult `json:"widgets,omitempty"`
 	// Segments is each segment source's session rows (ADR-037), keyed
 	// as Widgets. They are kept apart from Widgets so that no dashboard
 	// query serves them, and the hosted server drops them from the
-	// summary it serves (StripSegmentRows).
+	// summary it serves (hosted.ServedSummary sends no drill).
 	Segments map[string]*observability.QueryResult `json:"segments,omitempty"`
 	// Events is each event source's extract (ADR-038), with the extract
 	// rules applied on the Mac. Dropped from the served summary like
@@ -61,6 +66,10 @@ type CatalogTableRef struct {
 	Database string
 	Table    string
 	Dir      string
+	// Output is true for a table a pipeline node writes, false for the
+	// workspace's own system tables (runs, node runs and the like), whose
+	// rows are not sampled.
+	Output bool
 }
 
 // CatalogSnapshotFunc returns the catalog listing (the GET
@@ -144,7 +153,52 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 			snap.Events = ex
 		}
 	}
+	// The sample rows of the output tables come last: a slow sample never
+	// pushes a dashboard widget or an event extract out (ADR-046).
+	if len(tables) > 0 {
+		s.snapshotSamples(ctx, snap, tables, outOfTime)
+	}
 	return snap
+}
+
+// DrillSampleRows is how many rows of each output table the snapshot keeps
+// (ADR-046 point 4).
+const DrillSampleRows = 20
+
+// snapshotSamples adds the first rows of each output table to snap, through
+// the provider call the local table page uses (GET /data/table). A table
+// whose rows name the workspace root on the Mac is left out with a note, so
+// no path leaves the Mac.
+func (s *Service) snapshotSamples(ctx context.Context, snap *DrillSnapshot, tables []CatalogTableRef, outOfTime func(string) bool) {
+	if s.dashResolver == nil {
+		return
+	}
+	prov, err := s.dashResolver.ForWarehouse(workspace.WarehouseLocal)
+	if err != nil {
+		return
+	}
+	abs, _ := filepath.Abs(s.workspace)
+	for _, t := range tables {
+		if !t.Output {
+			continue
+		}
+		if outOfTime("sample rows of " + t.Database + "." + t.Table) {
+			return
+		}
+		res, err := prov.SampleTable(ctx, observability.SampleTableQuery{Database: t.Database, Table: t.Table, PipelineDir: t.Dir, Limit: DrillSampleRows})
+		if err != nil || res == nil {
+			snap.Notes = append(snap.Notes, fmt.Sprintf("sample rows of %s.%s not published: the read failed", t.Database, t.Table))
+			continue
+		}
+		if b, err := json.Marshal(res); err != nil || (abs != "" && strings.Contains(string(b), abs)) {
+			snap.Notes = append(snap.Notes, fmt.Sprintf("sample rows of %s.%s left out: they name a path on this machine", t.Database, t.Table))
+			continue
+		}
+		if snap.Samples == nil {
+			snap.Samples = map[string]*observability.SampleTableResult{}
+		}
+		snap.Samples[t.Database+"."+t.Table] = res
+	}
 }
 
 // snapshotDashboards adds each dashboard dataset's result to snap. The

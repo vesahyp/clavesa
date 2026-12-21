@@ -86,6 +86,37 @@ func TestDiscoverWorkspaces(t *testing.T) {
 	}
 }
 
+// A symlink to a workspace directory is a workspace (a root of links
+// gathers workspaces from different repositories); a dangling link or a
+// link to a file is not.
+func TestDiscoverWorkspaces_Symlinks(t *testing.T) {
+	src := fixtureWorkspaces(t)
+	root := t.TempDir()
+	if err := os.Symlink(filepath.Join(src, "alpha"), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(src, "missing"), filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "file"), filepath.Join(root, "tofile")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := DiscoverWorkspaces(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Slug != "linked" || entries[0].Name != "Alpha WS" {
+		t.Fatalf("entries = %+v, want the one linked workspace", entries)
+	}
+	want, _ := filepath.EvalSymlinks(filepath.Join(src, "alpha"))
+	if entries[0].Path != want {
+		t.Errorf("Path = %q, want the real path %q", entries[0].Path, want)
+	}
+}
+
 func TestMultiRouter_ListWorkspaces(t *testing.T) {
 	r, _ := newTestRouter(t, false)
 	w := get(t, r, http.MethodGet, "/api/workspaces")

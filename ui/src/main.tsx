@@ -34,7 +34,6 @@ import { Query } from "@/pages/Query";
 import { Bundles } from "@/pages/Bundles";
 import { Workspaces } from "@/pages/Workspaces";
 import { NOT_HOSTED, NotHosted, OnTheMac } from "@/pages/NotHosted";
-import { hasStats } from "@/components/RootNav";
 import { WorkspaceHome } from "@/pages/WorkspaceHome";
 import { atWorkspacesRoot, runtimeConfig } from "@/lib/runtimeConfig";
 
@@ -60,8 +59,7 @@ const Segments = lazy(() =>
 // Hosted mode (ADR-032) only: the sign-in gate and its Cognito client.
 // Lazy, so the local and multi-workspace UIs never download it.
 const HostedGate = lazy(() => import("@/hosted/HostedGate"));
-// Hosted mode only: the crash boundary that reports to the tracker, and
-// the Stats page (recharts, so lazy like the dashboards).
+// Hosted mode only: the crash boundary that reports to the tracker.
 const HostedCrash = lazy(() =>
   import("@/hosted/CrashBoundary").then((m) => ({
     default: ({ children }: { children: ReactNode }) => (
@@ -71,9 +69,6 @@ const HostedCrash = lazy(() =>
       </m.CrashBoundary>
     ),
   })),
-);
-const Stats = lazy(() =>
-  import("@/pages/Stats").then((m) => ({ default: m.Stats })),
 );
 // Hosted mode only (ADR-044): the Google connect on a workspace's
 // Credentials page and the page Google's redirect lands on.
@@ -141,21 +136,6 @@ const app = (
         <Route path="/" element={<Workspaces />} />
         {runtimeConfig.mode === "hosted" && (
           <Route
-            path="/stats"
-            element={
-              // Site usage is for "all" only (ADR-035); others go home.
-              hasStats() ? (
-                <Suspense fallback={null}>
-                  <Stats />
-                </Suspense>
-              ) : (
-                <Navigate to="/" replace />
-              )
-            }
-          />
-        )}
-        {runtimeConfig.mode === "hosted" && (
-          <Route
             path="/connect/google/callback"
             element={
               <Suspense fallback={null}>
@@ -195,12 +175,12 @@ const app = (
               path="/tables/:catalog/:schema/:table"
               element={<OnTheMac title="Table" snapshot><TableDetail /></OnTheMac>}
             />
-            <Route path="/sources" element={<OnTheMac title="Sources"><Sources /></OnTheMac>} />
+            <Route path="/sources" element={<OnTheMac title="Sources" snapshot><Sources /></OnTheMac>} />
             <Route path="/credentials" element={credentialsPage()} />
             <Route path="/unity-catalog" element={<OnTheMac title="Unity Catalog"><UnityCatalog /></OnTheMac>} />
-            <Route path="/runner" element={<OnTheMac title="Runner"><Runner /></OnTheMac>} />
-            <Route path="/notebooks" element={<OnTheMac title="Notebooks"><Notebooks /></OnTheMac>} />
-            <Route path="/notebooks/:name" element={<OnTheMac title="Notebook"><Notebook /></OnTheMac>} />
+            <Route path="/runner" element={<OnTheMac title="Runner" snapshot><Runner /></OnTheMac>} />
+            <Route path="/notebooks" element={<OnTheMac title="Notebooks" snapshot><Notebooks /></OnTheMac>} />
+            <Route path="/notebooks/:name" element={<OnTheMac title="Notebook" snapshot><Notebook /></OnTheMac>} />
             <Route path="/query" element={readOnlyAlt(<Query />, "Query", NOT_HOSTED.query)} />
             <Route path="/pipelines" element={<PipelinesList />} />
             <Route path="/bundles" element={<OnTheMac title="Bundles"><Bundles /></OnTheMac>} />

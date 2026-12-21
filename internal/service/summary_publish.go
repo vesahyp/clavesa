@@ -8,6 +8,7 @@ import (
 	"github.com/vesahyp/clavesa/internal/observability"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -93,31 +94,9 @@ func (s *Service) PublishSummary(ctx context.Context, sum *WorkspaceSummary) (*P
 	if wk.PublisherRoleARN == "" || wk.DataBucket == "" {
 		return nil, fmt.Errorf("%s%s names no publisher role or data bucket", m.Hosted.URL, HostedWellKnownPath)
 	}
-	name := sum.Name
-	if name == "" {
-		name = m.Name
-	}
-	// A local-warehouse workspace has no live read path from the hosted
-	// UI: its published summary carries the drill-down the Pipeline and
-	// Run pages draw from (ADR-032 section 2).
-	if sum.Kind == "local" && sum.Drill == nil {
-		withDrill := *sum
-		withDrill.Drill = s.SummaryDrill(ctx, sum)
-		sum = &withDrill
-	}
-	body, err := marshalWithinCap(sum, PublishMaxBytes)
+	name, body, err := s.publishBody(ctx, sum, m.Name)
 	if err != nil {
 		return nil, err
-	}
-	// No path on the Mac leaves it (ADR-032; slice 5 review, finding 4):
-	// a snapshot whose bytes still name the workspace root is dropped.
-	if abs, _ := filepath.Abs(s.workspace); abs != "" && sum.Drill != nil && sum.Drill.Snapshot != nil && bytes.Contains(body, []byte(abs)) {
-		cp, d := *sum, *sum.Drill
-		d.Snapshot, cp.Drill = nil, &d
-		if body, err = marshalWithinCap(&cp, PublishMaxBytes); err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(os.Stderr, "Hosted: snapshot not published: it named a path on this machine\n")
 	}
 	// The upload has its own time, so a slow summary or snapshot never
 	// loses the whole publish (slice 5 review, finding 3).
@@ -185,11 +164,38 @@ const PublishMaxBytes = 2 << 20
 // the oversize body, as before.
 func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 	body, err := json.Marshal(sum)
-	if err != nil || len(body) <= max || sum.Drill == nil || sum.Drill.Snapshot == nil {
+	if err != nil || len(body) <= max || sum.Drill == nil {
 		return body, err
 	}
 	cp := *sum
 	d := *sum.Drill
+	// The notebooks go first (ADR-046): the largest one at a time, with
+	// a note, before anything the snapshot holds.
+	tree := make(map[string]string, len(d.Tree))
+	for k, v := range d.Tree {
+		tree[k] = v
+	}
+	d.Tree, cp.Drill = tree, &d
+	d.Notes = append([]string(nil), d.Notes...)
+	for len(body) > max {
+		big := ""
+		for k, v := range tree {
+			if strings.HasPrefix(k, "notebooks/") && (big == "" || len(v) > len(tree[big])) {
+				big = k
+			}
+		}
+		if big == "" {
+			break
+		}
+		delete(tree, big)
+		d.Notes = append(d.Notes, "notebook "+strings.TrimPrefix(big, "notebooks/")+" was left out: the published summary is capped at 2 MB")
+		if body, err = json.Marshal(&cp); err != nil {
+			return nil, err
+		}
+	}
+	if len(body) <= max || sum.Drill.Snapshot == nil {
+		return body, nil
+	}
 	snap := *sum.Drill.Snapshot
 	d.Snapshot, cp.Drill = &snap, &d
 	widgets := make(map[string]*observability.QueryResult, len(snap.Widgets))
@@ -200,7 +206,11 @@ func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 	for k, v := range snap.Snapshots {
 		snaps[k] = v
 	}
-	snap.Widgets, snap.Snapshots = widgets, snaps
+	samples := make(map[string]*observability.SampleTableResult, len(snap.Samples))
+	for k, v := range snap.Samples {
+		samples[k] = v
+	}
+	snap.Widgets, snap.Snapshots, snap.Samples = widgets, snaps, samples
 	events := append([]EventExtract(nil), snap.Events...)
 	snap.Events = events
 	eventsNoted := false
@@ -212,6 +222,13 @@ func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 			}
 		}
 		switch {
+		case len(samples) > 0:
+			// The sample rows are the least needed part (ADR-046): all go
+			// at once, with one note.
+			for k := range samples {
+				delete(samples, k)
+			}
+			snap.Notes = append(snap.Notes, "the sample rows of the output tables were left out: the published summary is capped at 2 MB")
 		case big >= 0:
 			// Rows are newest first: keep the newest three quarters.
 			x := &events[big]
@@ -246,3 +263,47 @@ func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 // PutTimeout bounds the role assume and the upload of a publish, apart
 // from the time the summary and its snapshot took.
 const PutTimeout = 15 * time.Second
+
+// PublishBody is the exact object --publish uploads (summary, drill and
+// snapshot, within the cap, no path on the Mac), for a test bench such as
+// make hosted-local to serve without S3. Nothing is uploaded.
+func (s *Service) PublishBody(ctx context.Context, sum *WorkspaceSummary) ([]byte, error) {
+	m, err := s.loadManifest()
+	if err != nil {
+		return nil, err
+	}
+	_, body, err := s.publishBody(ctx, sum, m.Name)
+	return body, err
+}
+
+// publishBody marshals what a publish uploads and the name it is stored
+// under.
+func (s *Service) publishBody(ctx context.Context, sum *WorkspaceSummary, fallbackName string) (string, []byte, error) {
+	name := sum.Name
+	if name == "" {
+		name = fallbackName
+	}
+	// A local-warehouse workspace has no live read path from the hosted
+	// UI: its published summary carries the drill-down the Pipeline and
+	// Run pages draw from (ADR-032 section 2).
+	if sum.Kind == "local" && sum.Drill == nil {
+		withDrill := *sum
+		withDrill.Drill = s.SummaryDrill(ctx, sum)
+		sum = &withDrill
+	}
+	body, err := marshalWithinCap(sum, PublishMaxBytes)
+	if err != nil {
+		return "", nil, err
+	}
+	// No path on the Mac leaves it (ADR-032; slice 5 review, finding 4):
+	// a snapshot whose bytes still name the workspace root is dropped.
+	if abs, _ := filepath.Abs(s.workspace); abs != "" && sum.Drill != nil && sum.Drill.Snapshot != nil && bytes.Contains(body, []byte(abs)) {
+		cp, d := *sum, *sum.Drill
+		d.Snapshot, cp.Drill = nil, &d
+		if body, err = marshalWithinCap(&cp, PublishMaxBytes); err != nil {
+			return "", nil, err
+		}
+		fmt.Fprintf(os.Stderr, "Hosted: snapshot not published: it named a path on this machine\n")
+	}
+	return name, body, nil
+}

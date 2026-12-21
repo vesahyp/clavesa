@@ -850,8 +850,28 @@ _BUNDLE_BOOTED = False
 # ---------------------------------------------------------------------------
 
 
+def _binary_as_base64(df):
+    """Top-level binary columns as base64 strings, so pandas' to_json can
+    write them: raw bytes fail with "Unsupported UTF-8 sequence length when
+    encoding string". Other columns pass through unchanged. Works on a
+    classic and a Spark Connect DataFrame alike."""
+    fields = df.schema.fields
+    if not any(f.dataType.typeName() == "binary" for f in fields):
+        return df
+    from pyspark.sql import functions as F
+
+    return df.select(
+        *[
+            F.base64(F.col(f"`{f.name}`")).alias(f.name)
+            if f.dataType.typeName() == "binary"
+            else F.col(f"`{f.name}`")
+            for f in fields
+        ]
+    )
+
+
 def _df_to_rows(df) -> list[dict[str, Any]]:
-    pdf = df.toPandas()
+    pdf = _binary_as_base64(df).toPandas()
     return json.loads(pdf.to_json(orient="records", date_format="iso"))
 
 
@@ -1302,7 +1322,11 @@ def _download_http_to_tmp(url: str, headers: dict | None = None) -> str:
     import hashlib  # noqa: PLC0415
     import urllib.request  # noqa: PLC0415
 
-    base = url.rsplit("/", 1)[-1] or "data"
+    # The URL as it may be shown or put in a file name: no query,
+    # fragment or user info, where an API key could sit. Error text
+    # reaches the run record and the published summary.
+    shown = _url_without_secrets(url)
+    base = shown.rsplit("/", 1)[-1] or "data"
     cache_key = url
     if headers:
         # Sort so dict ordering doesn't change the digest. Header values
@@ -1323,7 +1347,7 @@ def _download_http_to_tmp(url: str, headers: dict | None = None) -> str:
             with urllib.request.urlopen(req) as resp:  # noqa: S310
                 status = getattr(resp, "status", 200)
                 if status != 200:
-                    raise RuntimeError(f"GET {url}: HTTP {status}, expected 200; nothing was read")
+                    raise RuntimeError(f"GET {shown}: HTTP {status}, expected 200; nothing was read")
                 with open(tmp, "wb") as f:
                     while True:
                         chunk = resp.read(64 * 1024)
@@ -1332,13 +1356,29 @@ def _download_http_to_tmp(url: str, headers: dict | None = None) -> str:
                         size += len(chunk)
                         f.write(chunk)
             if size == 0:
-                raise RuntimeError(f"GET {url}: the response body was empty")
+                raise RuntimeError(f"GET {shown}: the response body was empty")
         except BaseException:
             if os.path.exists(tmp):
                 os.remove(tmp)
             raise
         os.replace(tmp, dest)
     return dest
+
+
+def _url_without_secrets(url: str) -> str:
+    """The URL without its query string, fragment and user info."""
+    from urllib.parse import urlsplit, urlunsplit  # noqa: PLC0415
+
+    try:
+        parts = urlsplit(url)
+        netloc = parts.hostname or ""
+        if ":" in netloc:
+            netloc = f"[{netloc}]"  # IPv6
+        if parts.port:
+            netloc += f":{parts.port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    except ValueError:
+        return "<url>"
 
 
 def _http_user_agent() -> str:
@@ -1527,6 +1567,10 @@ def _read_path_format(spark, path: str, fmt: str, read_options=None):
         if recurse:
             reader = reader.option("recursiveFileLookup", "true")
         return reader.json(path)
+    if fmt == "delta":
+        # Another workspace's output table, read in place (ADR-046 point 7):
+        # the folder of a Delta table, mounted read-only.
+        return spark.read.format("delta").load(path.rstrip("/"))
     raise RuntimeError(f"unsupported source format {fmt!r} for path {path!r}")
 
 
@@ -1808,6 +1852,12 @@ def _resolve_input(spark, alias: str, src: Any, backfill: dict[str, Any] | None 
         path = f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}/"
         fmt = str(src.get("format") or "parquet").lower()
         return _read_path_format(spark, path, fmt, read_options=src.get("read_options") or {}), None
+
+    if kind == "glue_table":
+        # Another workspace's output table in a cloud warehouse (ADR-046
+        # point 7): `<db>.<table>` of the Glue catalog, which the runner's
+        # Spark already uses; the read grant is in the pipeline's IAM.
+        return spark.table(src["table"]), None
 
     if kind == "uc_table":
         # ADR-027 provisional decision 2: a table a Databricks step wrote,
@@ -5744,7 +5794,7 @@ def run_query() -> None:
     # Use Pandas as the JSON serialization shim so timestamps / decimals /
     # nested types format consistently across Spark versions. Pandas matches
     # how preview-mode emits rows, keeping the on-the-wire format aligned.
-    pdf = df.toPandas()
+    pdf = _binary_as_base64(df).toPandas()
     rows_records = json.loads(pdf.to_json(orient="records", date_format="iso"))
     rows = [[r.get(c) for c in columns] for r in rows_records]
 
@@ -5894,7 +5944,7 @@ def _run_query(sql: str) -> dict:
     df = _connect_session().sql(sql)
     columns = list(df.columns)
     column_types = [f.dataType.simpleString() for f in df.schema.fields]
-    pdf = df.toPandas()
+    pdf = _binary_as_base64(df).toPandas()
     records = json.loads(pdf.to_json(orient="records", date_format="iso"))
     rows = [[r.get(c) for c in columns] for r in records]
     return {"columns": columns, "column_types": column_types, "rows": rows}

@@ -7,8 +7,7 @@
 // Environment (set by hosted/infra/api.tf):
 //
 //	REGISTRY            JSON array of workspaces (hosted/infra/workspaces.tf)
-//	DATA_BUCKET         the private bucket of summaries/<name>.json and
-//	                    stats/ui.json (GET /api/stats)
+//	DATA_BUCKET         the private bucket of summaries/<name>.json
 //	READER_PRINCIPAL    this function's role ARN (the well-known document)
 //	EVENT_BUS_ARN       the clavesa-ui bus
 //	PUBLISHER_ROLE_ARN  the role local workspaces publish through
@@ -67,7 +66,6 @@ func main() {
 	srv := hosted.NewServer(reg, wk, store, opener)
 	// Per-workspace viewers (ADR-035): the Lambda always checks groups.
 	srv.RequireViewer = true
-	srv.Stats = store
 	// The Google connect (ADR-044): only when hosted/infra found the
 	// OAuth client's parameter and set GOOGLE_CONNECT_PARAMETER.
 	if p := os.Getenv("GOOGLE_CONNECT_PARAMETER"); p != "" {

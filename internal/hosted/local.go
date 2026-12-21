@@ -73,6 +73,16 @@ var localRoutes = map[string]bool{
 	"/segments/tables":           true,
 	"/segments/mapping":          true,
 	"/segments/notes":            true,
+	// ADR-046 point 4: what the drill's tree now carries. All read files
+	// of the written tree; none starts a runner, a kernel or a credential
+	// check. /data/table answers from the published sample rows.
+	"/pipeline/lineage":    true,
+	"/pipeline/script":     true,
+	"/sources":             true,
+	"/notebooks":           true,
+	"/runner/requirements": true,
+	"/read-by":             true,
+	"/data/table":          true,
 }
 
 // LocalRoutes returns the paths a local workspace answers, sorted.
@@ -99,6 +109,12 @@ func localRoute(path string) bool {
 	// The shapes of a region_map (ADR-045), from the published tree.
 	if rest, ok := strings.CutPrefix(path, "/dashboards/maps/"); ok && rest != "" && !strings.Contains(rest, "/") {
 		return true
+	}
+	// One source spec or one notebook (never /preview, /attach, /cells, ...).
+	for _, pre := range []string{"/sources/", "/notebooks/"} {
+		if rest, ok := strings.CutPrefix(path, pre); ok && rest != "" && !strings.Contains(rest, "/") {
+			return true
+		}
 	}
 	if rest, ok := strings.CutPrefix(path, "/data/tables/"); ok {
 		parts := strings.Split(rest, "/")
@@ -384,7 +400,21 @@ func (p *summaryProvider) ColumnStats(context.Context, observability.ColumnStats
 	return nil, errNotKept
 }
 
-func (p *summaryProvider) SampleTable(context.Context, observability.SampleTableQuery) (*observability.SampleTableResult, error) {
+// SampleTable answers from the drill's sample rows (ADR-046 point 4): the
+// first rows of the table as the Mac read them at publish time, cut to the
+// limit asked.
+func (p *summaryProvider) SampleTable(_ context.Context, q observability.SampleTableQuery) (*observability.SampleTableResult, error) {
+	if s := p.drill.Snapshot; s != nil {
+		if res, ok := s.Samples[q.Database+"."+q.Table]; ok && res != nil {
+			out := *res
+			if q.Limit > 0 && len(out.Rows) > q.Limit {
+				out.Rows = out.Rows[:q.Limit]
+				out.Truncated = true
+			}
+			out.RowCount = len(out.Rows)
+			return &out, nil
+		}
+	}
 	return nil, errNotKept
 }
 

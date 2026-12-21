@@ -65,11 +65,11 @@ def _load_runner():
     return mod
 
 
-def _serve_bytes(payload: bytes):
+def _serve_bytes(payload: bytes, status: int = 200):
     """Return (host, port, server, thread). Caller stops the server."""
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -115,7 +115,42 @@ def test_download_filename_preserves_extension():
             os.remove(path)
 
 
+def test_download_errors_and_file_name_hold_no_url_secret():
+    """Review of v2.35.0 (2): a key in the URL's query, fragment or user
+    info never reaches the error text (run records, the published
+    summary) or the tmp file name (Spark read errors print it)."""
+    runner = _load_runner()
+    secrets = ("SECRETKEY", "frag", "user", "pw")
+    for status, payload, want in ((202, b"x", "HTTP 202"), (200, b"", "body was empty")):
+        host, port, server, _ = _serve_bytes(payload, status)
+        try:
+            url = f"http://{host}:{port}/feed/data.csv?api_key=SECRETKEY#frag"
+            try:
+                runner._download_http_to_tmp(url)
+            except RuntimeError as exc:
+                msg = str(exc)
+            else:
+                raise AssertionError(f"status {status}: no error")
+            assert want in msg and f"http://{host}:{port}/feed/data.csv" in msg, msg
+            assert not any(s in msg for s in secrets), msg
+        finally:
+            server.shutdown()
+    host, port, server, _ = _serve_bytes(b"a,b\n")
+    path = ""
+    try:
+        path = runner._download_http_to_tmp(f"http://{host}:{port}/feed/data.csv?api_key=SECRETKEY#frag")
+        assert path.endswith("-data.csv"), path
+        assert not any(s in path for s in secrets), path
+    finally:
+        server.shutdown()
+        if path and os.path.exists(path):
+            os.remove(path)
+    assert runner._url_without_secrets("https://user:pw@Example.com:8443/a/b.csv?k=SECRETKEY#frag") == "https://example.com:8443/a/b.csv"
+    assert runner._url_without_secrets("http://[::1]:9000/x.csv?k=1") == "http://[::1]:9000/x.csv"
+
+
 if __name__ == "__main__":
     test_download_writes_file_and_caches()
     test_download_filename_preserves_extension()
+    test_download_errors_and_file_name_hold_no_url_secret()
     print("ok")

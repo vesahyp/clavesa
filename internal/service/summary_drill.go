@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -45,9 +46,13 @@ type SummaryDrill struct {
 	CLIVersion string `json:"cli_version"`
 	// Tree is the read-only tree the hosted pages read, keyed by
 	// workspace-relative path: clavesa.json and each pipeline's .tf and
-	// .tfvars files (the allow-list of the cloud tree copy,
-	// HostedTreeFiles). Never state, .env files or credentials.
+	// .tfvars files, the dashboard specs, and the read-only extras of the
+	// cloud tree copy (source specs, notebooks, runner requirements; the
+	// allow-list of HostedTreeFiles). Never state, .env files or
+	// credentials.
 	Tree map[string]string `json:"tree"`
+	// Notes say what the publish left out of the tree and why.
+	Notes []string `json:"notes,omitempty"`
 	// Pipelines is keyed by the pipeline's workspace-relative dir.
 	Pipelines map[string]PipelineDrill `json:"pipelines"`
 	// Snapshot is the catalog and dashboard snapshot (ADR-036); nil from
@@ -87,21 +92,43 @@ func (s *Service) SummaryDrill(ctx context.Context, sum *WorkspaceSummary) *Summ
 	}
 	if files, err := HostedTreeFiles(s.workspace, dirs); err == nil {
 		for _, f := range files {
-			if f.Path == "" {
-				continue // the generated environment.json: the reader writes its own
+			if f.Key == ".clavesa/environment.json" {
+				continue // generated: the reader writes its own
 			}
-			// The workspace's shape, and its dashboard specs (ADR-036:
-			// their stored widget results are in Snapshot). Sources,
-			// notebooks and the runner requirements stay on the Mac. The
-			// maps of region_map widgets go too (ADR-045): shapes, no data.
+			// The workspace's shape, its dashboard specs (ADR-036: their
+			// stored widget results are in Snapshot), the maps of region_map
+			// widgets (ADR-045) and, since ADR-046, the same read-only extras
+			// the cloud tree copy carries: the source registry (a Body, the
+			// sanitized spec, never the raw file), the notebooks and the
+			// runner requirements. Credentials never (hostedTreeDenied).
 			isSpec := strings.HasPrefix(f.Key, ".clavesa/dashboards/") || strings.HasPrefix(f.Key, "dashboards/")
 			isMap := strings.HasPrefix(f.Key, DashboardMapsDir+"/")
-			if !strings.HasSuffix(f.Key, ".tf") && !strings.HasSuffix(f.Key, ".tfvars") && f.Key != "clavesa.json" && !isSpec && !isMap {
+			// The steps' code (pipeline sql/*.sql, transforms/*.py) for the
+			// Steps view (ADR-046 point 5), relativized like the extras.
+			isCode := strings.Contains(f.Key, "/sql/") && strings.HasSuffix(f.Key, ".sql") ||
+				strings.Contains(f.Key, "/transforms/") && strings.HasSuffix(f.Key, ".py")
+			isExtra := isDrillExtra(f.Key) || isCode
+			if !strings.HasSuffix(f.Key, ".tf") && !strings.HasSuffix(f.Key, ".tfvars") && f.Key != "clavesa.json" && !isSpec && !isMap && !isExtra {
 				continue
 			}
-			if body, err := os.ReadFile(f.Path); err == nil {
-				d.Tree[f.Key] = string(body)
+			var body string
+			if f.Body != nil {
+				body = string(f.Body)
+			} else if f.Path != "" {
+				b, err := os.ReadFile(f.Path)
+				if err != nil {
+					continue
+				}
+				body = string(b)
+			} else {
+				continue
 			}
+			if isExtra {
+				// No path on the Mac leaves it: a saved notebook output or a
+				// local source location becomes workspace-relative.
+				body = relativizeRoot(body, s.workspace)
+			}
+			d.Tree[f.Key] = body
 		}
 	}
 	for _, p := range sum.Pipelines {
@@ -176,4 +203,28 @@ func (s *Service) pipelineDrill(ctx context.Context, p PipelineSummary) Pipeline
 		}
 	}
 	return pd
+}
+
+// isDrillExtra reports the tree keys of the registry, the notebooks and the
+// runner requirements (ADR-046 point 4).
+func isDrillExtra(key string) bool {
+	switch {
+	case strings.HasPrefix(key, ".clavesa/sources/") && strings.HasSuffix(key, ".json"):
+		return true
+	case strings.HasPrefix(key, "notebooks/") && strings.HasSuffix(key, ".ipynb"):
+		return true
+	}
+	return key == ".clavesa/runner-requirements.txt" || key == ReadByFile
+}
+
+// relativizeRoot removes the workspace root from every path in text.
+func relativizeRoot(text, root string) string {
+	abs, _ := filepath.Abs(root)
+	for _, r := range []string{abs, root} {
+		if r != "" && r != string(filepath.Separator) {
+			text = strings.ReplaceAll(text, r+string(filepath.Separator), "")
+			text = strings.ReplaceAll(text, r, ".")
+		}
+	}
+	return text
 }

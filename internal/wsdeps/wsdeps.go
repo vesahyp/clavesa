@@ -190,7 +190,7 @@ func New(ctx context.Context, root string, opts Options) *Deps {
 			}
 			refs := make([]service.CatalogTableRef, 0, len(resp.Tables))
 			for _, t := range resp.Tables {
-				refs = append(refs, service.CatalogTableRef{Database: t.Database, Table: t.Name, Dir: t.Dir})
+				refs = append(refs, service.CatalogTableRef{Database: t.Database, Table: t.Name, Dir: t.Dir, Output: t.OwningNode != ""})
 			}
 			return body, refs, nil
 		})

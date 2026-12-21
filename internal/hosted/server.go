@@ -26,18 +26,6 @@ type SummaryStore interface {
 	Put(ctx context.Context, name string, body []byte) error
 }
 
-// StatsKey is the data-bucket key of the hosted UI's own traffic rollup:
-// one JSON array of per-day rows, written by the site-traffic workspace's
-// `traffic` pipeline (node ui_json, site/analytics/clavesa) from the
-// distribution's CloudFront logs. GET /api/stats serves it unchanged.
-const StatsKey = "stats/ui.json"
-
-// StatsReader reads the stored traffic rollup; (nil, nil) when there is
-// none yet.
-type StatsReader interface {
-	GetStats(ctx context.Context) ([]byte, error)
-}
-
 // Workspace is one opened cloud workspace: its tree copy on local disk,
 // its read-only API and its service (for the summary refresh). Every AWS
 // client behind both reads through the workspace's reader role.
@@ -66,10 +54,6 @@ type Server struct {
 	// the viewer's groups; a request without a viewer sees nothing. Off
 	// in local serving (make hosted-local) and in tests that do not set it.
 	RequireViewer bool
-
-	// Stats reads stats/ui.json for GET /api/stats; nil answers an empty
-	// list.
-	Stats StatsReader
 
 	// Connect is the Google connect (ADR-044, connect.go); nil when no
 	// OAuth client is configured: its routes answer 404.
@@ -116,7 +100,6 @@ func NewServer(reg []Entry, wk service.HostedWellKnown, store SummaryStore, open
 //
 //	GET /.well-known/clavesa.json   the join settings (public)
 //	GET /api/workspaces             the registry with the stored summaries
-//	GET /api/stats                  the hosted UI's traffic rollup (stats/ui.json)
 //	GET /api/connect/google         whether the Google connect is configured (ADR-044)
 //	GET /api/connect/google/callback  the connect's callback (connect.go)
 //	POST /w/<name>/api/connect/google/start  the connect's start, the one
@@ -138,13 +121,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/api/workspaces":
 		s.serveWorkspaces(w, r)
-		return
-	case path == "/api/stats":
-		if s.RequireViewer && !viewerFrom(r.Context()).All() {
-			httputil.WriteError(w, http.StatusNotFound, "not found: "+path)
-			return
-		}
-		s.serveStats(w, r)
 		return
 	case path == "/api/connect/google":
 		s.serveConnectConfig(w, r)
@@ -179,7 +155,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// A local workspace has only its stored summary: ?live=1 reads it too.
 	if rest == "/api/workspace/summary" && (r.URL.Query().Get("live") != "1" || e.Kind == KindLocal) {
 		if body, err := s.store.Get(r.Context(), name); err == nil && body != nil {
-			body = StripSegmentRows(body)
+			body = ServedSummary(body)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)
@@ -319,7 +295,7 @@ func (s *Server) serveWorkspaces(w http.ResponseWriter, r *http.Request) {
 				cards[i].SummaryError = "could not read the stored summary"
 				s.Logf("summary %s: read stored: %v", name, err)
 			case body != nil && json.Valid(body):
-				cards[i].Summary = body
+				cards[i].Summary = ServedSummary(body)
 				if kind == KindLocal {
 					stale, interval := LocalSummaryStale(body, s.now())
 					cards[i].SummaryStale = stale
@@ -330,27 +306,6 @@ func (s *Server) serveWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"workspaces": cards})
-}
-
-// serveStats answers the stored rollup as it is, or [] when none is
-// stored yet. Only the data bucket is read: no Athena, no workspace.
-func (s *Server) serveStats(w http.ResponseWriter, r *http.Request) {
-	var body []byte
-	if s.Stats != nil {
-		b, err := s.Stats.GetStats(r.Context())
-		if err != nil {
-			s.Logf("stats: read stored: %v", err)
-			httputil.WriteError(w, http.StatusBadGateway, "could not read the stored stats")
-			return
-		}
-		body = b
-	}
-	if body == nil || !json.Valid(body) {
-		body = []byte("[]")
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
 }
 
 // splitWorkspacePath splits "/w/<name>/<rest>" into name and "/<rest>".

@@ -26,9 +26,15 @@ the workspace needs a hosted block (clavesa workspace hosted enable). The
 role writes only the names registered as local-warehouse workspaces in
 the hosted UI's hosted/infra/workspaces.tf.
 
+With --out <file>, the object --publish would upload (with a local
+workspace's drill-down and snapshot) is written to the file instead, and
+nothing is uploaded: make hosted-local serves such files the way the
+hosted UI does.
+
   clavesa workspace summary
   clavesa workspace summary --json
   clavesa workspace summary --publish
+  clavesa workspace summary --out /tmp/summaries/<workspace>.json
 
 ## Usage
 
@@ -39,8 +45,9 @@ clavesa workspace summary [flags]
 ## Flags
 
 ```
-      --json      output as JSON
-      --publish   also write the summary to the hosted UI's data bucket (ADR-032)
+      --json         output as JSON
+      --out string   write the object --publish would upload to this file; nothing is uploaded
+      --publish      also write the summary to the hosted UI's data bucket (ADR-032)
 ```
 
 ## Global flags

@@ -106,6 +106,10 @@ type Manifest struct {
 	TimeZone string `json:"time_zone,omitempty"`
 	// Segments configures the segment builder (ADR-038).
 	Segments *Segments `json:"segments,omitempty"`
+	// WorkspacesRoot is the directory of workspaces (or links to them)
+	// that kind=workspace sources find their producer in (ADR-046 point
+	// 7). Relative to the workspace. $CLAVESA_WORKSPACES_ROOT wins.
+	WorkspacesRoot string `json:"workspaces_root,omitempty"`
 }
 
 // Segments is the "segments" block of clavesa.json (ADR-038). Its

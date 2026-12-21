@@ -29,7 +29,6 @@ import {
   shortDay,
 } from "@/lib/summary";
 import { cn } from "@/lib/utils";
-import { WorkspaceHeadlines } from "./WorkspaceHeadlines";
 import { FAILED_COLOR, SUCCEEDED_COLOR } from "./MiniCharts";
 
 export interface WorkspaceCardProps {
@@ -128,9 +127,9 @@ export function WorkspaceCard({ entry, summary, error, isLoading }: WorkspaceCar
   if (fresh.tone === "bad") lines.push(`Freshness: ${fresh.text}${fresh.detail ? `, ${fresh.detail}` : ""}`);
   const paused = pausedLines(s);
   return (
-    // The card is a section: its main part is the link that opens the
-    // workspace (its own page load and basename), and the headlines below
-    // are links of their own, which cannot sit inside another link (ADR-045).
+    // The card is a section whose main part is the link that opens the
+    // workspace (its own page load and basename). It shows the health of
+    // the processing only, never a widget of the workspace (ADR-046).
     <section
       data-testid="workspace-card"
       data-slug={entry.slug}
@@ -211,7 +210,6 @@ export function WorkspaceCard({ entry, summary, error, isLoading }: WorkspaceCar
       )}
       <RunStrip days={strip} />
     </a>
-    <WorkspaceHeadlines apiBase={entry.api_base} basePath={`/w/${encodeURIComponent(entry.slug)}`} />
     </section>
   );
 }

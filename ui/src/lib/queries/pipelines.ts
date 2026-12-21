@@ -9,7 +9,6 @@ import { z } from "zod";
 
 import { request } from "@/api/client";
 import { requestParsed } from "./core";
-import { useSummaryOnly } from "@/hooks/useSummaryOnly";
 
 const PipelineInfo = z.object({
   name: z.string(),
@@ -67,6 +66,9 @@ const LineageEdge = z.object({
   // producer's table (the data-flow handle). Empty for intra-pipeline
   // rows where the UI derives the consumer table from the current DB.
   to_table: z.string().optional().default(""),
+  // The producing workspace of a kind=workspace source (ADR-046 point 7);
+  // via_table is then its <schema>.<table> there.
+  from_workspace: z.string().optional().default(""),
 });
 export type LineageEdge = z.infer<typeof LineageEdge>;
 
@@ -86,11 +88,10 @@ export type LineageResponse = z.infer<typeof LineageResponse>;
  * change between .tf edits, so the page transition is instant.
  */
 export function useLineage(dir: string) {
-  // Not kept in a local workspace's published summary (ADR-032).
-  const summaryOnly = useSummaryOnly();
+  // A local workspace's published summary serves it too (ADR-046).
   return useQuery({
     queryKey: ["pipeline", "lineage", dir],
-    enabled: Boolean(dir) && !summaryOnly,
+    enabled: Boolean(dir),
     staleTime: 60_000,
     retry: false,
     queryFn: () =>

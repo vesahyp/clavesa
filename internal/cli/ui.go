@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vesahyp/clavesa/internal/observability"
 	"github.com/vesahyp/clavesa/internal/ui"
+	"github.com/vesahyp/clavesa/internal/workspace"
 	wspkg "github.com/vesahyp/clavesa/internal/workspace"
 	"github.com/vesahyp/clavesa/internal/wsdeps"
 )
@@ -269,6 +270,12 @@ func runMultiUI(cmd *cobra.Command, addr, dir string, static fs.FS, readOnly, no
 	}
 	if len(entries) == 0 {
 		return fmt.Errorf("no workspaces under %s (a workspace is a directory with a clavesa.json)", dir)
+	}
+	// The served workspaces read each other's tables (kind=workspace
+	// sources) and see who reads theirs through the same root, unless
+	// the user named another one (ADR-046 point 7).
+	if os.Getenv(workspace.WorkspacesRootEnv) == "" {
+		_ = os.Setenv(workspace.WorkspacesRootEnv, dir)
 	}
 
 	var (

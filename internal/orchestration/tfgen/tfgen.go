@@ -119,6 +119,14 @@ type Pipeline struct {
 	// the emitted .tf).
 	ExternalBuckets []string
 
+	// ForeignTables are other workspaces' tables the pipeline reads
+	// through kind=workspace sources (ADR-046 point 7). Each is added,
+	// read-only, to the GlueCatalogRead statement, and the runner may read
+	// only that table's own S3 location: GetObject under it and ListBucket
+	// with an s3:prefix condition, never the producer's whole bucket. The
+	// location comes from the Glue table at plan time.
+	ForeignTables []ForeignTable
+
 	// KinesisStreams are the Kinesis data streams the pipeline's
 	// transforms read (kind=kinesis sources). Each gets read-only access
 	// in the runner role's KinesisRead statement.
@@ -155,7 +163,6 @@ type Pipeline struct {
 	// LakeFormation registers the pipeline's warehouse prefix and grants
 	// data location access (column tags, slice 1a). Nil: off.
 	LakeFormation *LakeFormationConfig
-
 }
 
 // awsBase returns the HCL template fragment (no quotes) that starts every
@@ -183,6 +190,17 @@ func (p Pipeline) upstreamAWSName(producer string) string {
 	}
 	return "clavesa-" + producer
 }
+
+// ForeignTable is one table of another workspace: its Glue name
+// `<db>.<table>` and the producer's bucket.
+type ForeignTable struct {
+	Table  string
+	Bucket string
+}
+
+// foreignDataName is the name of the Glue table data source of
+// ForeignTables[i].
+func foreignDataName(i int) string { return fmt.Sprintf("clavesa_foreign_%d", i) }
 
 // KinesisStream names one stream the runner reads. Region empty means the
 // deploy region.
@@ -471,6 +489,23 @@ func emitGlueCatalogDB(b *strings.Builder, p Pipeline) {
 	// system catalog. This is the "owner" read role; finer roles
 	// (analyst/bi/...) layer on later.
 	fmt.Fprintf(b, "data \"aws_caller_identity\" \"clavesa_owner\" {}\n\n")
+	// The tables of other workspaces (ADR-046 point 7): their S3 location,
+	// so the runner role reads that table's prefix only.
+	for i, ft := range p.ForeignTables {
+		db, tbl, _ := strings.Cut(ft.Table, ".")
+		fmt.Fprintf(b, "data \"aws_glue_catalog_table\" \"%s\" {\n", foreignDataName(i))
+		fmt.Fprintf(b, "  database_name = %q\n", db)
+		fmt.Fprintf(b, "  name          = %q\n", tbl)
+		fmt.Fprintf(b, "}\n\n")
+	}
+	if len(p.ForeignTables) > 0 {
+		fmt.Fprintf(b, "locals {\n")
+		for i, ft := range p.ForeignTables {
+			fmt.Fprintf(b, "  %s_prefix = trimsuffix(trimprefix(data.aws_glue_catalog_table.%s.storage_descriptor[0].location, \"s3://%s/\"), \"/\")\n",
+				foreignDataName(i), foreignDataName(i), ft.Bucket)
+		}
+		fmt.Fprintf(b, "}\n\n")
+	}
 	if len(p.KinesisStreams) > 0 {
 		fmt.Fprintf(b, "data \"aws_region\" \"clavesa_kinesis\" {}\n\n")
 	}
@@ -800,6 +835,29 @@ func emitPipelineLambda(b *strings.Builder, p Pipeline) {
 		fmt.Fprintf(b, "      ]},\n")
 	}
 
+	// S3 read — the tables of other workspaces, each only under its own
+	// location (ADR-046 point 7).
+	if len(p.ForeignTables) > 0 {
+		fmt.Fprintf(b, "      { Sid = \"S3ReadForeignTables\", Effect = \"Allow\", Action = [\"s3:GetObject\"], Resource = [\n")
+		for i, ft := range p.ForeignTables {
+			fmt.Fprintf(b, "          \"arn:aws:s3:::%s/${local.%s_prefix}/*\",\n", ft.Bucket, foreignDataName(i))
+		}
+		fmt.Fprintf(b, "      ]},\n")
+		for i, ft := range p.ForeignTables {
+			fmt.Fprintf(b, "      { Sid = \"S3ListForeignTable%d\", Effect = \"Allow\", Action = [\"s3:ListBucket\"], Resource = [\"arn:aws:s3:::%s\"],\n", i, ft.Bucket)
+			fmt.Fprintf(b, "        Condition = { StringLike = { \"s3:prefix\" = [local.%s_prefix, \"${local.%s_prefix}/*\"] } } },\n", foreignDataName(i), foreignDataName(i))
+		}
+		fmt.Fprintf(b, "      { Sid = \"S3LocateForeignTables\", Effect = \"Allow\", Action = [\"s3:GetBucketLocation\"], Resource = [\n")
+		seen := map[string]bool{}
+		for _, ft := range p.ForeignTables {
+			if !seen[ft.Bucket] {
+				seen[ft.Bucket] = true
+				fmt.Fprintf(b, "          \"arn:aws:s3:::%s\",\n", ft.Bucket)
+			}
+		}
+		fmt.Fprintf(b, "      ]},\n")
+	}
+
 	// Kinesis read — the streams of kind=kinesis sources.
 	if len(p.KinesisStreams) > 0 {
 		fmt.Fprintf(b, "      { Sid = \"KinesisRead\", Effect = \"Allow\", Action = [\n")
@@ -842,6 +900,11 @@ func emitPipelineLambda(b *strings.Builder, p Pipeline) {
 	fmt.Fprintf(b, "          \"arn:aws:glue:*:*:table/%s__*/*\",\n", safeCatalog)
 	fmt.Fprintf(b, "          \"arn:aws:glue:*:*:database/%s__*\",\n", sysCatalogSafe)
 	fmt.Fprintf(b, "          \"arn:aws:glue:*:*:table/%s__*/*\",\n", sysCatalogSafe)
+	for _, ft := range p.ForeignTables {
+		db, tbl, _ := strings.Cut(ft.Table, ".")
+		fmt.Fprintf(b, "          \"arn:aws:glue:*:*:database/%s\",\n", db)
+		fmt.Fprintf(b, "          \"arn:aws:glue:*:*:table/%s/%s\",\n", db, tbl)
+	}
 	fmt.Fprintf(b, "      ]},\n")
 
 	// Glue write — this pipeline's user-schema DB plus the system

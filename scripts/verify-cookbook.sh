@@ -77,7 +77,7 @@ BIN="${CLAVESA_BIN:-$REPO_ROOT/bin/clavesa}"
 # QueryQuery.StrictMissing (set on the interactive ad-hoc seam service.Query
 # and on RenderDashboard's widget queries); both recipes are back in the
 # default and green.
-RECIPES="${CLAVESA_COOKBOOK_RECIPES:-multi-stage merge-cdf query-your-data debugging-runs notebooks python-transform http-changing-source dashboards runner-deps s3-bulk-ingest cloudfront-web-analytics backfill move-a-databricks-job search-console}"
+RECIPES="${CLAVESA_COOKBOOK_RECIPES:-multi-stage read-another-workspace merge-cdf query-your-data debugging-runs notebooks python-transform http-changing-source dashboards runner-deps s3-bulk-ingest cloudfront-web-analytics backfill move-a-databricks-job search-console}"
 
 # All recipes share ONE workspace named `cookbook` — this is the cookbook's
 # own design (one workspace, one taxi dataset, recipes building on each
@@ -609,6 +609,60 @@ recipe_merge_cdf() {
 
   # The flagged table still ends up complete at 60 days.
   assert_count "SELECT COUNT(*) FROM clavesa_cookbook__daily.daily_flagged" 60 "daily_flagged total days (complete)"
+}
+
+# ---------------------------------------------------------------------------
+# Recipe: read-another-workspace.md
+# ---------------------------------------------------------------------------
+# A second workspace (finance) reads the cookbook workspace's
+# taxis.revenue_by_payment through a kind=workspace source (ADR-046 point
+# 7): a root of links, workspaces_root in both manifests, register, run,
+# and the consumer's row count equals the producer's.
+recipe_read_another_workspace() {
+  CURRENT_RECIPE="read-another-workspace"
+  build_taxis
+  local root="$WORK/root" ws2="$WORK/finance"
+  mkdir -p "$root" "$ws2"
+  ln -sfn "$WS" "$root/cookbook"
+  ln -sfn "$ws2" "$root/finance"
+  c2() { CLAVESA_SOURCE_MIRROR=off "$BIN" "$@" --workspace "$ws2"; }
+
+  banner "read-another-workspace: finance reads cookbook's taxis.revenue_by_payment"
+  c2 workspace init finance || die "workspace init finance failed"
+  for d in "$ws2" "$WS"; do
+    jq --arg r "$root" '.workspaces_root = $r' "$d/clavesa.json" >"$d/clavesa.json.new" && mv "$d/clavesa.json.new" "$d/clavesa.json" \
+      || die "set workspaces_root in $d failed"
+  done
+  c2 source register revenue --workspace-name cookbook --table taxis.revenue_by_payment || die "source register revenue failed"
+  c2 pipeline create payments || die "pipeline create payments failed"
+  c2 node add payments --type transform --name payment_share || die "node add payment_share failed"
+  c2 node edit payments payment_share --set "sql=
+  SELECT payment_type, revenue,
+         ROUND(100 * revenue / SUM(revenue) OVER (), 1) AS share_pct
+  FROM revenue" || die "node edit payment_share failed"
+  c2 source attach payments revenue --to payment_share --as revenue || die "source attach failed"
+  if c2 pipeline run payments >"$WORK/run-payments.log" 2>&1; then
+    pass "pipeline run payments ok (reads the cookbook workspace)"
+  else
+    fail "pipeline run payments failed: $(tail -5 "$WORK/run-payments.log")"
+    return 0
+  fi
+
+  local want got
+  want="$(query_scalar "SELECT COUNT(*) FROM clavesa_cookbook__taxis.revenue_by_payment")"
+  got="$(c2 query "SELECT COUNT(*) FROM clavesa_finance__payments.payment_share" --json 2>/dev/null | jq -r '.rows[0][0] // empty')"
+  if [[ -n "$got" && "$got" == "$want" ]]; then
+    pass "payment_share rows = revenue_by_payment rows ($got)"
+  else
+    fail "payment_share rows '${got:-<none>}', want the producer's '${want:-<none>}'"
+  fi
+  if c2 source list | grep -q "cookbook:taxis.revenue_by_payment"; then
+    pass "source list names the producer"
+  else
+    fail "source list does not name cookbook:taxis.revenue_by_payment"
+  fi
+  # Leave the shared cookbook workspace as the later recipes expect it.
+  jq 'del(.workspaces_root)' "$WS/clavesa.json" >"$WS/clavesa.json.new" && mv "$WS/clavesa.json.new" "$WS/clavesa.json"
 }
 
 # ---------------------------------------------------------------------------
@@ -2090,6 +2144,7 @@ for r in $RECIPES; do
   fi
   case "$r" in
     multi-stage)        recipe_multi_stage ;;
+    read-another-workspace) recipe_read_another_workspace ;;
     merge-cdf)          recipe_merge_cdf ;;
     query-your-data)    recipe_query_your_data ;;
     debugging-runs)     recipe_debugging_runs ;;

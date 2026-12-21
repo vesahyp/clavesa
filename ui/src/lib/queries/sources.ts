@@ -33,6 +33,9 @@ const SourceSpec = z.object({
   endpoint: z.string().optional().default(""),
   site_url: z.string().optional().default(""),
   search_type: z.string().optional().default(""),
+  // kind=workspace (ADR-046 point 7): another workspace's output table.
+  workspace: z.string().optional().default(""),
+  producer_updated_at: z.string().optional().default(""),
 });
 export type SourceSpec = z.infer<typeof SourceSpec>;
 
@@ -156,6 +159,20 @@ export function useSources() {
   });
 }
 
+const ReadByResponse = z.object({
+  tables: z.record(z.string(), z.array(z.string())).default({}),
+});
+
+/** GET /api/read-by: for each table of this workspace (<schema>.<table>),
+ *  the workspaces whose kind=workspace sources read it (ADR-046 point 7). */
+export function useReadBy() {
+  return useQuery({
+    queryKey: ["read-by"],
+    queryFn: async () => ReadByResponse.parse(await request<unknown>("/read-by")).tables,
+    staleTime: 60_000,
+  });
+}
+
 /** POST /api/sources — register a new source. */
 export async function registerSource(spec: {
   name: string;
@@ -176,6 +193,7 @@ export async function registerSource(spec: {
   endpoint?: string;
   site_url?: string;
   search_type?: string;
+  workspace?: string;
 }): Promise<SourceSpec> {
   // kind omitted on purpose — the server sniffs `s3://` vs `https://`
   // out of the URL field. Caller can still pass kind explicitly when
@@ -212,6 +230,7 @@ export async function updateSource(
     endpoint?: string;
     site_url?: string;
     search_type?: string;
+    workspace?: string;
   },
 ): Promise<SourceSpec> {
   return requestParsed(`/sources/${encodeURIComponent(name)}`, SourceSpec, {

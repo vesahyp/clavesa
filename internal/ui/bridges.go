@@ -118,6 +118,7 @@ func toAPISpec(s tuiservice.SourceSpec) api.SourceSpec {
 		Stream:                    s.Stream, Region: s.Region,
 		StartingPosition: s.StartingPosition, Endpoint: s.Endpoint,
 		SiteURL: s.SiteURL, SearchType: s.SearchType,
+		Workspace: s.Workspace, ProducerUpdatedAt: s.ProducerUpdatedAt,
 	}
 }
 
@@ -133,6 +134,7 @@ func toServiceSpec(s api.SourceSpec) tuiservice.SourceSpec {
 		Stream:                    s.Stream, Region: s.Region,
 		StartingPosition: s.StartingPosition, Endpoint: s.Endpoint,
 		SiteURL: s.SiteURL, SearchType: s.SearchType,
+		Workspace: s.Workspace, ProducerUpdatedAt: s.ProducerUpdatedAt,
 	}
 }
 
@@ -167,6 +169,10 @@ func (b sourceRegistryBridge) UpdateSource(name string, spec api.SourceSpec) (ap
 		return api.SourceSpec{}, err
 	}
 	return toAPISpec(stored), nil
+}
+
+func (b sourceRegistryBridge) ReadBy() (map[string][]string, error) {
+	return b.svc.ReadBy()
 }
 
 func (b sourceRegistryBridge) ListSources() ([]api.SourceSpec, error) {

@@ -185,6 +185,12 @@ func TestCatalogListLocalTables(t *testing.T) {
 	if got.UpdateTime == nil {
 		t.Error("UpdateTime should be populated from the latest commit's timestamp")
 	}
+	if got.SizeBytes == nil || *got.SizeBytes != 42 {
+		t.Errorf("SizeBytes = %v, want 42 (the live file's add.size)", got.SizeBytes)
+	}
+	if got.RowCount != nil {
+		t.Errorf("RowCount = %d, want omitted: the add action has no numRecords stats", *got.RowCount)
+	}
 	if res.AWSAvailable {
 		t.Error("AWSAvailable should be false when no Glue client is wired")
 	}

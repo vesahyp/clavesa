@@ -135,6 +135,29 @@ func TestRunner_PreviewSQL(t *testing.T) {
 	}
 }
 
+// A binary column (a sketch, a hash) comes back as base64 text: raw bytes
+// that are not UTF-8 made pandas' to_json fail with "Unsupported UTF-8
+// sequence length when encoding string", and the table page with a 500.
+func TestRunner_PreviewSQLBinaryColumn(t *testing.T) {
+	out := dockerRun(t, dockerOpts{
+		env: map[string]string{
+			"CLAVESA_PREVIEW":              "1",
+			"CLAVESA_PREVIEW_INPUT_ORDERS": `[{"id":1,"amount":10}]`,
+			"CLAVESA_SQL":                  "SELECT id, unhex('FF00FE') AS sketch FROM orders",
+		},
+		entrypoint: "python",
+		cmd:        []string{"/var/task/runner.py"},
+	})
+	var result map[string][]map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &result); err != nil {
+		t.Fatalf("parse output: %v\nout: %s", err, out)
+	}
+	rows := result["default"]
+	if len(rows) != 1 || rows[0]["sketch"] != "/wD+" || rows[0]["id"] != float64(1) {
+		t.Fatalf("rows = %v, want id 1 and sketch base64 /wD+", rows)
+	}
+}
+
 func TestRunner_PreviewPython(t *testing.T) {
 	script := `
 from pyspark.sql.functions import udf

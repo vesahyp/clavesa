@@ -837,6 +837,9 @@ function PipelineDashboardBody() {
           loading={runs.isLoading}
           isLocal={isLocalWarehouse}
           onOpenRun={openRunDetail}
+          graph={graph}
+          lineage={lineage.data}
+          nodeRuns={nodeRuns.data?.rows ?? []}
         />
       )}
 

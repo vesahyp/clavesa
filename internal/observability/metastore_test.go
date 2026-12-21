@@ -2,6 +2,8 @@ package observability
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -132,5 +134,19 @@ func TestMetastoreLogReady(t *testing.T) {
 				t.Fatalf("metastoreLogReady(%q) = %v, want %v", c.logs, got, c.want)
 			}
 		})
+	}
+}
+
+// TestMetastoreNameFollowsSymlinks: a workspace reached through a symlink
+// shares the metastore its real path names, so two servers never open the
+// same Derby store from two containers.
+func TestMetastoreNameFollowsSymlinks(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "ws")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := metastoreContainerName(real), metastoreContainerName(link); a != b {
+		t.Fatalf("real path %s and link %s: %s != %s", real, link, a, b)
 	}
 }

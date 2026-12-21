@@ -12,6 +12,32 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.35.0] — 2026-12-21
+
+### Changed
+
+- The Workspaces page shows each workspace's health only (status, last run, runs in 14 days, the run strip, cloud cost) and no widget of any workspace (ADR-046). A workspace's headline widgets stay on its own overview.
+- One navigation in `clavesa ui`, `clavesa ui --workspaces` and the hosted UI, the same on a phone (ADR-046): Overview, Inputs, Pipelines, Outputs and Dashboards, then a More list (Segments, Notebooks, Query, Credentials, Runner, Unity Catalog, Bundles). The page titles say Inputs (the source registry) and Outputs (the catalog).
+- The hosted UI shows a local-warehouse workspace's Inputs (the source registry, URLs without query strings or user info, never a credential), lineage, notebooks and runner requirements, and for each output table its size, row count and first 20 rows as the last publish read them (ADR-046 point 4). `workspace summary --publish` carries them; the cap drops notebooks first, then the rows.
+- Outputs lists the size and row count of each local table.
+- A phone Steps view of a pipeline (ADR-046 point 5): its steps in order, each with its inputs, its output and its rows; a tap opens the step's SQL or Python, read-only. In the local and the hosted UI.
+
+- The hosted UI has no "Site usage" page and no `/api/stats` any more (ADR-046 point 6): clavesa shows no data of its own kind. The hosted UI's usage is the `hosted-ui` dashboard of the site-traffic workspace, at `/w/site-traffic/dashboards/hosted-ui`.
+
+### Added
+
+- Source kind `workspace` (ADR-046 point 7): an output table of another workspace, read in place. `clavesa source register <name> --workspace-name <producer> --table <schema>.<table>`, or "Another workspace's table" in the Inputs form. The producer is found in the workspaces root: `workspaces_root` in clavesa.json, `$CLAVESA_WORKSPACES_ROOT`, or the directory of `clavesa ui --workspaces`. A local run mounts the producer's table read-only; a cloud pipeline reads its Glue table, and the generated IAM grants that Glue table and only that table's own S3 location (GetObject under it, ListBucket with an `s3:prefix` condition), never the producer's whole bucket; the location is read from the Glue table at plan time, so the producer must have deployed and run first. Inputs shows when the producer last wrote the table, the producer's table page shows "Read by", and lineage names the producing workspace; `workspace summary --publish` carries both to the hosted UI. New `GET /read-by`. Cookbook: `docs/cookbook/read-another-workspace.md`.
+- `clavesa workspace summary --out <file>` writes what `--publish` would upload to a file and uploads nothing; `make hosted-local` serves such files.
+
+### Fixed
+
+- An http source's download errors and its temporary file name show the URL without query string, fragment and user info. A failed fetch put the full URL, key and all, into the run's error, which the published summary and the run log carry.
+- `workspace summary --publish` and the cloud tree copy leave `workspaces_root` out of the published `clavesa.json`, and the hosted UI answers "Read by" from the published `.clavesa/read-by.json` only. A published root, a path on the Mac, could point the hosted reader at the other opened workspaces.
+- The hosted home page and a workspace's overview get each stored summary without its drill-down (`GET /api/workspaces`, `GET /api/workspace/summary`). The browser never read it; the drill pages are answered on the server. With step code, notebooks and sample rows in the drill, each card could have downloaded up to 2 MB.
+- The hosted copy of a pipeline's `.tf` files carries every http(s) URL without its query string, fragment and user info. An attached http source wrote its full URL, key and all, into `orchestration.tf`, which `workspace summary --publish` and the cloud tree copy published as it was. The deployed pipeline keeps the full URL.
+- A table with a binary column (a sketch such as an HLL) shows its rows: the table page sample, `clavesa query --json`, the notebook and the published sample rows give the bytes as base64. Before, the sample failed with 500 "Unsupported UTF-8 sequence length".
+- `clavesa ui --workspaces <dir>` serves a workspace that is a symlink under `<dir>`, at its real path, so one root of links can gather workspaces from different repositories. A workspace reached through a symlink uses the same local metastore as its real path.
+
 ## [v2.34.8] — 2026-12-21
 
 ### Fixed

@@ -865,6 +865,26 @@ func (s *Service) buildInputs(ctx context.Context, g *graph.PipelineGraph, nodeI
 						"kind":  "uc_table",
 						"table": spec.Table,
 					}
+				case sources.KindWorkspace:
+					// Another workspace's output table, read in place
+					// (ADR-046 point 7). A path input, so the runner
+					// mounts the producer's table folder read-only.
+					prod, err := workspace.FindProducer(s.workspace, spec.Workspace)
+					if err != nil {
+						return nil, fmt.Errorf("source %q: %w", name, err)
+					}
+					if workspace.LoadWarehouse(prod.Path) != workspace.WarehouseLocal {
+						return nil, fmt.Errorf("source %q: workspace %q has a cloud warehouse; a local run reads only a local-warehouse workspace's tables", name, spec.Workspace)
+					}
+					dir := prod.LocalTableDir(spec.Table)
+					if _, err := os.Stat(filepath.Join(dir, "_delta_log")); err != nil {
+						return nil, fmt.Errorf("source %q: workspace %q has no table %s yet (no %s): run its pipeline first", name, spec.Workspace, spec.Table, dir)
+					}
+					inputs[alias] = map[string]any{
+						"kind":   "path",
+						"path":   dir,
+						"format": "delta",
+					}
 				case sources.KindKinesis:
 					stream, region, pos, endpoint := kinesisDescriptorFields(spec)
 					inputs[alias] = map[string]any{

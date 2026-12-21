@@ -4,7 +4,9 @@ package integration
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -209,6 +211,23 @@ func TestPipelineRunsAndLogs(t *testing.T) {
 	}
 	if stripOK < 2 || stripFailed != 1 {
 		t.Errorf("runs_per_day_14d totals = %d succeeded / %d failed, want >=2 / 1", stripOK, stripFailed)
+	}
+
+	// --out writes what --publish would upload, with the drill-down of a
+	// local workspace, and uploads nothing (ADR-046: the hosted-local bench).
+	outFile := filepath.Join(t.TempDir(), "ws.json")
+	run(t, "workspace", "summary", "--workspace", ws, "--out", outFile)
+	var published struct {
+		Kind  string `json:"kind"`
+		Drill *struct {
+			Tree      map[string]string `json:"tree"`
+			Pipelines map[string]any    `json:"pipelines"`
+		} `json:"drill"`
+	}
+	if b, err := os.ReadFile(outFile); err != nil {
+		t.Fatalf("summary --out wrote no file: %v", err)
+	} else if err := json.Unmarshal(b, &published); err != nil || published.Kind != "local" || published.Drill == nil || len(published.Drill.Pipelines) != 1 {
+		t.Errorf("summary --out = %s (err %v), want a local summary with the drill of 1 pipeline", b[:min(len(b), 300)], err)
 	}
 
 	// --- Step 6: text mode flattens the multi-line error onto one row. ---

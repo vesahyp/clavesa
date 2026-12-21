@@ -519,45 +519,14 @@ func TestServerRoutes(t *testing.T) {
 	}
 }
 
-type fakeStats struct {
-	body []byte
-	err  error
-}
-
-func (f fakeStats) GetStats(context.Context) ([]byte, error) { return f.body, f.err }
-
-// TestServerStats: GET /api/stats answers stats/ui.json as stored, [] with
-// none stored (or no reader), a JSON 502 on a read error, and refuses a
-// write like every other route. It never opens a workspace.
-func TestServerStats(t *testing.T) {
+// TestServerNoStats: the hosted UI's own usage is a dashboard of the
+// workspace that processes it (ADR-046 point 6); the core serves no
+// /api/stats.
+func TestServerNoStats(t *testing.T) {
 	reg, _ := ParseRegistry([]byte(smoke2Registry))
-	op := &fakeOpener{}
-	s := NewServer(reg, service.HostedWellKnown{}, newMemStore(), op)
-
-	if res := invokeHTTP(t, s, http.MethodGet, "/api/stats"); res.StatusCode != 200 || res.Body != "[]" {
-		t.Errorf("no reader: %d %q, want 200 []", res.StatusCode, res.Body)
-	}
-	s.Stats = fakeStats{}
-	if res := invokeHTTP(t, s, http.MethodGet, "/api/stats"); res.StatusCode != 200 || res.Body != "[]" {
-		t.Errorf("none stored: %d %q, want 200 []", res.StatusCode, res.Body)
-	}
-	stored := `[{"date":"2026-11-15","sessions":2,"pageviews":5,"errors":1}]`
-	s.Stats = fakeStats{body: []byte(stored)}
-	res := invokeHTTP(t, s, http.MethodGet, "/api/stats")
-	if res.StatusCode != 200 || res.Body != stored || res.Headers["Content-Type"] != "application/json" {
-		t.Errorf("stored: %d %q %v", res.StatusCode, res.Body, res.Headers)
-	}
-	s.Stats = fakeStats{err: errors.New("AccessDenied")}
-	res = invokeHTTP(t, s, http.MethodGet, "/api/stats")
-	var body map[string]string
-	if res.StatusCode != http.StatusBadGateway || json.Unmarshal([]byte(res.Body), &body) != nil || body["error"] == "" {
-		t.Errorf("read error: %d %q, want a JSON 502", res.StatusCode, res.Body)
-	}
-	if res := invokeHTTP(t, s, http.MethodPost, "/api/stats"); res.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("POST /api/stats: %d, want 405", res.StatusCode)
-	}
-	if op.opens != 0 {
-		t.Error("GET /api/stats opened a workspace")
+	s := NewServer(reg, service.HostedWellKnown{}, newMemStore(), &fakeOpener{})
+	if res := invokeHTTP(t, s, http.MethodGet, "/api/stats"); res.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /api/stats: %d, want 404", res.StatusCode)
 	}
 }
 
@@ -628,14 +597,19 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
-func TestStripSegmentRows(t *testing.T) {
-	in := []byte(`{"name":"x","drill":{"version":1,"snapshot":{"at":"t","widgets":{"a":{}},"segments":{"k":{"rows":[["s1"]]}}}}}`)
-	out := string(StripSegmentRows(in))
-	if strings.Contains(out, "s1") || !strings.Contains(out, `"widgets"`) || !strings.Contains(out, `"name":"x"`) {
-		t.Fatalf("stripped = %s", out)
+func TestServedSummary(t *testing.T) {
+	in := []byte(`{"name":"x","generated_at":"t","drill":{"version":1,"tree":{"a/sql/q.sql":"SELECT 1"},"snapshot":{"at":"t","samples":{"d.t":{"rows":[["r1"]]}},"segments":{"k":{"rows":[["s1"]]}},"events":[{"e":"ev1"}]}}}`)
+	out := string(ServedSummary(in))
+	for _, gone := range []string{"drill", "s1", "ev1", "r1", "SELECT 1"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("served summary holds %q: %s", gone, out)
+		}
+	}
+	if !strings.Contains(out, `"name":"x"`) || !strings.Contains(out, `"generated_at":"t"`) {
+		t.Fatalf("served = %s", out)
 	}
 	plain := []byte(`{"name":"x"}`)
-	if string(StripSegmentRows(plain)) != string(plain) {
-		t.Fatal("a body with no segment rows changed")
+	if string(ServedSummary(plain)) != string(plain) {
+		t.Fatal("a body with no drill changed")
 	}
 }

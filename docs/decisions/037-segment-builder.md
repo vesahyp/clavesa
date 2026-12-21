@@ -172,3 +172,9 @@ segment source becomes a mapped table chosen on the page, conditions
 cover events and their order, and the server composes SQL from a fixed
 grammar. Points 3, 5 and 6 stay. This ADR stays as written until
 ADR-038 is accepted.
+
+## Update (2026-12-21)
+
+ADR-046 point 4 supersedes point 3 of this ADR for output tables: the
+viewers of a workspace get the first rows (at most 20) of each output
+table. Segment session rows and event extracts are still not served.

@@ -125,3 +125,45 @@ func TestBrowserLang(t *testing.T) {
 		t.Error("bl stays in the properties")
 	}
 }
+
+// TestMarshalWithinCapNotebooksFirst: over the cap the notebooks go before
+// the sample rows and the widgets, the largest first, each with a note
+// (ADR-046); the source specs stay.
+func TestMarshalWithinCapNotebooksFirst(t *testing.T) {
+	widgets := map[string]*observability.QueryResult{"a": {Columns: []observability.SampleTableColumn{{Name: "v"}}, Rows: [][]string{{"1"}}}}
+	sum := &WorkspaceSummary{Name: "w", Drill: &SummaryDrill{
+		Tree: map[string]string{
+			"clavesa.json":              "{}",
+			".clavesa/sources/web.json": `{"name":"web"}`,
+			"notebooks/small.ipynb":     strings.Repeat("s", 1000),
+			"notebooks/big.ipynb":       strings.Repeat("b", 6000),
+		},
+		Snapshot: &DrillSnapshot{Widgets: widgets, Samples: map[string]*observability.SampleTableResult{"d.t": {Rows: [][]string{{"1"}}}}},
+	}}
+	body, err := marshalWithinCap(sum, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got WorkspaceSummary
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Drill.Tree["notebooks/big.ipynb"]; ok {
+		t.Error("the big notebook was kept")
+	}
+	if _, ok := got.Drill.Tree["notebooks/small.ipynb"]; !ok {
+		t.Error("the small notebook was dropped although the cap fit without it")
+	}
+	if _, ok := got.Drill.Tree[".clavesa/sources/web.json"]; !ok {
+		t.Error("the source spec was dropped")
+	}
+	if len(got.Drill.Notes) != 1 || !strings.Contains(got.Drill.Notes[0], "big.ipynb") {
+		t.Errorf("notes: %v", got.Drill.Notes)
+	}
+	if len(got.Drill.Snapshot.Widgets) != 1 || len(got.Drill.Snapshot.Samples) != 1 {
+		t.Error("snapshot parts dropped before the cap needed them")
+	}
+	if len(sum.Drill.Tree) != 4 {
+		t.Error("the caller's summary was changed")
+	}
+}
