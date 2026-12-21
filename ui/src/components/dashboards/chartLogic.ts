@@ -191,3 +191,209 @@ export function isIdLike(v: unknown): boolean {
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return false;
   return /[A-Za-z]/.test(s) && /\d/.test(s);
 }
+
+// ---------------------------------------------------------------------------
+// sparkline tile
+// ---------------------------------------------------------------------------
+
+/**
+ * The number of a sparkline tile: the sum of the numeric values (the
+ * default), or the last of them for "last". Cells that are not numbers
+ * are left out; with none left, null.
+ */
+export function sparkValue(values: readonly unknown[], aggregate: string | undefined): number | null {
+  const nums = values
+    .filter((v) => v !== null && v !== undefined && v !== "")
+    .map(Number)
+    .filter((n) => Number.isFinite(n));
+  if (nums.length === 0) return null;
+  if (aggregate === "last") return nums[nums.length - 1];
+  return nums.reduce((a, b) => a + b, 0);
+}
+
+/**
+ * The base a sparkline's change is measured against: the compare column
+ * aggregated like the value, but only when the rows it reads all have
+ * one (every row for sum, the last row for last). A comparison over part
+ * of the rows (a history shorter than the window) is not shown.
+ */
+export function sparkBase(compare: readonly unknown[], aggregate: string | undefined): number | null {
+  const has = (v: unknown) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+  if (compare.length === 0) return null;
+  if (aggregate === "last") return has(compare[compare.length - 1]) ? Number(compare[compare.length - 1]) : null;
+  if (!compare.every(has)) return null;
+  return sparkValue(compare, "sum");
+}
+
+/**
+ * The change from `base` to `value` as a fraction (0.25 is +25 %). Null
+ * when it has no meaning: a missing side, or a base of 0.
+ */
+export function sparkChange(value: number | null, base: number | null): number | null {
+  if (value === null || base === null || base === 0) return null;
+  return value / base - 1;
+}
+
+// ---------------------------------------------------------------------------
+// heatmap
+// ---------------------------------------------------------------------------
+
+export interface HeatGrid {
+  /** Column labels, left to right. */
+  xs: string[];
+  /** Row labels, top to bottom. */
+  ys: string[];
+  /** cells[row][col]: the summed value, or null where no row of the result has one. */
+  cells: (number | null)[][];
+  max: number;
+}
+
+const INT = /^-?\d+$/;
+
+/**
+ * The categories of one heatmap axis. In the order the rows bring them,
+ * or, when every one is a whole number, every whole number from the
+ * smallest to the largest (so an hour with no rows still has a column),
+ * when that range is at most `maxFill` long.
+ */
+export function heatAxis(values: readonly unknown[], maxFill = 100): string[] {
+  const seen: string[] = [];
+  const has = new Set<string>();
+  for (const v of values) {
+    const k = String(v ?? "");
+    if (!has.has(k)) {
+      has.add(k);
+      seen.push(k);
+    }
+  }
+  if (seen.length > 0 && seen.every((k) => INT.test(k))) {
+    const ns = seen.map(Number);
+    const lo = Math.min(...ns);
+    const hi = Math.max(...ns);
+    if (hi - lo < maxFill) return Array.from({ length: hi - lo + 1 }, (_, i) => String(lo + i));
+  }
+  return seen;
+}
+
+/** The heatmap of rows: x and y name the cell, v is summed into it. */
+export function heatGrid(
+  rows: readonly (readonly unknown[])[],
+  xIdx: number,
+  yIdx: number,
+  vIdx: number,
+): HeatGrid {
+  const xs = heatAxis(rows.map((r) => r[xIdx]));
+  const ys = heatAxis(rows.map((r) => r[yIdx]));
+  const xi = new Map(xs.map((x, i) => [x, i]));
+  const yi = new Map(ys.map((y, i) => [y, i]));
+  const cells: (number | null)[][] = ys.map(() => xs.map(() => null));
+  let max = 0;
+  for (const r of rows) {
+    const raw = r[vIdx];
+    const n = Number(raw);
+    if (raw === null || raw === undefined || raw === "" || !Number.isFinite(n)) continue;
+    const c = xi.get(String(r[xIdx] ?? ""));
+    const w = yi.get(String(r[yIdx] ?? ""));
+    if (c === undefined || w === undefined) continue;
+    const sum = (cells[w][c] ?? 0) + n;
+    cells[w][c] = sum;
+    if (sum > max) max = sum;
+  }
+  return { xs, ys, cells, max };
+}
+
+/** Which of n axis labels to print so about `room` of them show. */
+export function labelEvery(n: number, room: number): number {
+  return n <= room ? 1 : Math.ceil(n / room);
+}
+
+// ---------------------------------------------------------------------------
+// funnel
+// ---------------------------------------------------------------------------
+
+export interface FunnelStep {
+  label: string;
+  value: number;
+  /** value / the first step's value; null when the first step is 0. */
+  ofFirst: number | null;
+  /** value / the step before's value; null on the first step or after a 0. */
+  ofPrev: number | null;
+}
+
+export interface Funnel {
+  /** The group's name (the x_field value) in the per-row form, else "". */
+  name: string;
+  steps: FunnelStep[];
+}
+
+function num(v: unknown): number {
+  const n = Number(v);
+  return v === null || v === undefined || v === "" || !Number.isFinite(n) ? 0 : n;
+}
+
+function stepsOf(pairs: [string, number][]): FunnelStep[] {
+  const first = pairs[0]?.[1] ?? 0;
+  return pairs.map(([label, value], i) => ({
+    label,
+    value,
+    ofFirst: first > 0 ? value / first : null,
+    ofPrev: i > 0 && pairs[i - 1][1] > 0 ? value / pairs[i - 1][1] : null,
+  }));
+}
+
+/**
+ * The funnels of a result. Without step columns: one funnel, a step per
+ * row in row order (label from xIdx, value from vIdx). With two or more
+ * step columns: a funnel per row, named by xIdx, its steps the columns
+ * in the order given, labelled by their names.
+ */
+export function funnels(
+  rows: readonly (readonly unknown[])[],
+  xIdx: number,
+  vIdx: number,
+  stepCols: readonly { idx: number; name: string }[] = [],
+): Funnel[] {
+  if (stepCols.length >= 2) {
+    return rows.map((r) => ({
+      name: String(r[xIdx] ?? ""),
+      steps: stepsOf(stepCols.map((c) => [c.name, num(r[c.idx])])),
+    }));
+  }
+  return [{ name: "", steps: stepsOf(rows.map((r) => [String(r[xIdx] ?? ""), num(r[vIdx])])) }];
+}
+
+// ---------------------------------------------------------------------------
+// region map
+// ---------------------------------------------------------------------------
+
+/** How a region name is compared: trimmed, case and accents kept apart from spacing only. */
+export function regionKey(v: unknown): string {
+  return String(v ?? "").trim().toLowerCase();
+}
+
+/**
+ * The value per region of rows (regions in rIdx, numbers in vIdx, summed
+ * when a region repeats), keyed by regionKey. Rows with no region or no
+ * number are left out.
+ */
+export function regionValues(
+  rows: readonly (readonly unknown[])[],
+  rIdx: number,
+  vIdx: number,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    const k = regionKey(r[rIdx]);
+    const raw = r[vIdx];
+    const n = Number(raw);
+    if (!k || raw === null || raw === undefined || raw === "" || !Number.isFinite(n)) continue;
+    out.set(k, (out.get(k) ?? 0) + n);
+  }
+  return out;
+}
+
+/** The regions of the data that no feature of the map names: a wrong region_key or a spelling shows here. */
+export function unmatchedRegions(values: ReadonlyMap<string, number>, featureKeys: readonly string[]): string[] {
+  const names = new Set(featureKeys.map(regionKey));
+  return [...values.keys()].filter((k) => !names.has(k));
+}

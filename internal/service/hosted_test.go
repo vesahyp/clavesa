@@ -50,6 +50,8 @@ func hostedWorkspace(t *testing.T) string {
 	write(".clavesa/sources/raw.json", `{"name":"raw"}`)
 	write(".clavesa/dashboards/d.json", `{}`)
 	write(".clavesa/dashboards/notes.txt", "x")
+	write(".clavesa/maps/regions.geojson", `{"type":"FeatureCollection","features":[]}`)
+	write(".clavesa/maps/readme.txt", "x")
 	write(".clavesa/dashboards/old/e.json", `{}`)
 	write("dashboards/root.json", `{}`)
 	write(".terraform/terraform.tfstate", `{}`)
@@ -86,7 +88,7 @@ func TestHostedTreeFilesExclusions(t *testing.T) {
 	sort.Strings(keys)
 	// Dashboard specs go (ADR-034): *.json directly in .clavesa/dashboards/
 	// and dashboards/, nothing else from there.
-	want := []string{".clavesa/dashboards/d.json", ".clavesa/environment.json", ".clavesa/sources/raw.json", "clavesa.json", "dashboards/root.json", "taxi/extra.auto.tfvars", "taxi/main.tf", "taxi/terraform.tfvars", "taxi/variables.tf"}
+	want := []string{".clavesa/dashboards/d.json", ".clavesa/environment.json", ".clavesa/maps/regions.geojson", ".clavesa/sources/raw.json", "clavesa.json", "dashboards/root.json", "taxi/extra.auto.tfvars", "taxi/main.tf", "taxi/terraform.tfvars", "taxi/variables.tf"}
 	if strings.Join(keys, ",") != strings.Join(want, ",") {
 		t.Errorf("tree keys = %v\nwant %v", keys, want)
 	}

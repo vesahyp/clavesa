@@ -12,6 +12,15 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.7] — 2026-12-21
+
+### Added
+
+- Widget type `sparkline`, a stat tile with its trend. The number is the sum (or with `"aggregate": "last"` the last value) of `value_field`, drawn over `x_field`; optional `compare_field` shows the percent change against a column your SQL computes. Cookbook: `docs/cookbook/dashboards.md`.
+- Widget type `heatmap`, a value per cell of two categories (`x_field` columns, `y_field` rows, `value_field`), in the order of the rows; whole-number axes fill their range. A tap names the cell. Cookbook: `docs/cookbook/dashboards.md`, with a weekday by hour query.
+- Widget type `funnel`. A step per row in row order (`x_field`, `value_field`), or with two or more `series_fields` a funnel per row over those columns. Each step shows its count and its share of the first and of the previous step. Cookbook: `docs/cookbook/dashboards.md`.
+- Widget type `region_map`, a choropleth over the workspace's own GeoJSON (`.clavesa/maps/<map>.geojson`), matched on a feature property (`region_key`, default `name`). New `GET /dashboards/maps/<map>`; the hosted summary carries the map files. Cookbook: `docs/cookbook/dashboards.md`.
+
 ## [v2.34.6] — 2026-12-20
 
 ### Added

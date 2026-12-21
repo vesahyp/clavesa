@@ -65,6 +65,10 @@ const REQUIRED_FIELDS: Partial<Record<
   pie: ["x_field", "value_field"],
   donut: ["x_field", "value_field"],
   world_map: ["region_field", "value_field"],
+  sparkline: ["x_field", "value_field"],
+  heatmap: ["x_field", "y_field", "value_field"],
+  funnel: ["x_field"],
+  region_map: ["map", "region_field", "value_field"],
 };
 
 export function validateDraft(

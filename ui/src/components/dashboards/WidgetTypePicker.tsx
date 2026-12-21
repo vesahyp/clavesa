@@ -1,7 +1,7 @@
 /**
  * WidgetTypePicker — choose a widget type when adding a widget.
  *
- * A dialog of the four widget types with an icon and a one-line
+ * A dialog of the widget types with an icon and a one-line
  * description, so the author picks intent first; the editor then seeds a
  * sensibly-sized widget of that type.
  */
@@ -10,12 +10,16 @@ import {
   Activity,
   BarChart3,
   CircleSlash,
+  Filter,
   Globe,
+  Grid3x3,
   Hash,
   Layers,
   LineChart,
+  Map as MapIcon,
   PieChart,
   Table,
+  TrendingUp,
 } from "lucide-react";
 
 import {
@@ -35,7 +39,11 @@ export type WidgetType =
   | "pie"
   | "donut"
   | "table"
-  | "world_map";
+  | "world_map"
+  | "sparkline"
+  | "heatmap"
+  | "funnel"
+  | "region_map";
 
 const TYPES: {
   type: WidgetType;
@@ -48,6 +56,12 @@ const TYPES: {
     label: "Big number",
     hint: "A single headline metric.",
     Icon: Hash,
+  },
+  {
+    type: "sparkline",
+    label: "Sparkline tile",
+    hint: "A number with its trend and change.",
+    Icon: TrendingUp,
   },
   {
     type: "line",
@@ -74,6 +88,18 @@ const TYPES: {
     Icon: Activity,
   },
   {
+    type: "heatmap",
+    label: "Heatmap",
+    hint: "A value per cell of two categories.",
+    Icon: Grid3x3,
+  },
+  {
+    type: "funnel",
+    label: "Funnel",
+    hint: "Steps, each a share of the first.",
+    Icon: Filter,
+  },
+  {
     type: "pie",
     label: "Pie chart",
     hint: "Share of total across categories.",
@@ -96,6 +122,12 @@ const TYPES: {
     label: "World map",
     hint: "Country choropleth by ISO code.",
     Icon: Globe,
+  },
+  {
+    type: "region_map",
+    label: "Region map",
+    hint: "Your own regions, from a GeoJSON file.",
+    Icon: MapIcon,
   },
 ];
 

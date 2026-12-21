@@ -350,7 +350,7 @@ const SKELETON_BARS = [38, 52, 44, 66, 58, 72, 61, 80, 70, 86, 77, 92];
 
 /** A loading placeholder in the shape of what is coming. */
 export function WidgetSkeleton({ type }: { type?: string }) {
-  if (type === "big_number") {
+  if (type === "big_number" || type === "sparkline") {
     return (
       <div className="flex flex-1 items-end px-4 pb-4">
         <div className="h-9 w-28 animate-pulse rounded-md bg-muted/80" />
@@ -370,7 +370,7 @@ export function WidgetSkeleton({ type }: { type?: string }) {
       </div>
     );
   }
-  if (type === "pie" || type === "donut" || type === "world_map") {
+  if (type === "pie" || type === "donut" || type === "world_map" || type === "region_map") {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
         <div className="aspect-square h-full max-h-40 min-h-24 animate-pulse rounded-full bg-muted/70" />

@@ -438,3 +438,19 @@ func getHosted(t *testing.T, s *Server, target string) events.APIGatewayV2HTTPRe
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A region_map's shapes come from the published tree (ADR-045): one level
+// under /dashboards/maps/, nothing deeper.
+func TestLocalRouteDashboardMaps(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/dashboards/maps/regions":   true,
+		"/dashboards/maps/":          false,
+		"/dashboards/maps/a/b":       false,
+		"/dashboards/sessions":       true,
+		"/dashboards/sessions/extra": false,
+	} {
+		if got := localRoute(path); got != want {
+			t.Errorf("localRoute(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

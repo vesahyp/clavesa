@@ -224,10 +224,56 @@ func TestValidateDashboard(t *testing.T) {
 		t.Fatalf("horizontal lost in round trip: %+v %v", back, err)
 	}
 
+	// A sparkline takes aggregate sum or last and a compare_field.
+	for _, agg := range []string{"", "sum", "last"} {
+		sp := ok
+		sp.Widgets = []DashboardWidget{{
+			ID: "s1", Type: "sparkline", Dataset: "rev", XField: "day", ValueField: "n",
+			Aggregate: agg, CompareField: "prev", Layout: DashboardWidgetLayout{W: 3, H: 2},
+		}}
+		if err := validateDashboard(sp); err != nil {
+			t.Fatalf("sparkline aggregate %q rejected: %v", agg, err)
+		}
+	}
+
+	// The heatmap takes x, y and value fields only.
+	hm := ok
+	hm.Widgets = []DashboardWidget{{
+		ID: "h1", Type: "heatmap", Dataset: "rev", XField: "hour", YField: "weekday", ValueField: "n",
+		Layout: DashboardWidgetLayout{W: 12, H: 4},
+	}}
+	if err := validateDashboard(hm); err != nil {
+		t.Fatalf("heatmap rejected: %v", err)
+	}
+	// A funnel: steps in rows, or a funnel per row over series_fields.
+	fu := ok
+	fu.Widgets = []DashboardWidget{{
+		ID: "f1", Type: "funnel", Dataset: "rev", XField: "kind", SeriesFields: []string{"view", "shown", "click"},
+		Layout: DashboardWidgetLayout{W: 6, H: 4},
+	}}
+	if err := validateDashboard(fu); err != nil {
+		t.Fatalf("funnel rejected: %v", err)
+	}
+	rm := ok
+	rm.Widgets = []DashboardWidget{{
+		ID: "m1", Type: "region_map", Dataset: "rev", Map: "regions", RegionKey: "nimi", RegionField: "region", ValueField: "n",
+		Layout: DashboardWidgetLayout{W: 6, H: 5},
+	}}
+	if err := validateDashboard(rm); err != nil {
+		t.Fatalf("region_map rejected: %v", err)
+	}
+
 	cases := []struct {
 		name   string
 		mutate func(*Dashboard)
 	}{
+		{"map on table", func(d *Dashboard) { d.Widgets[0].Map = "regions" }},
+		{"region_map without map", func(d *Dashboard) { d.Widgets[0].Type = "region_map" }},
+		{"region_map map climbs out", func(d *Dashboard) { d.Widgets[0].Type = "region_map"; d.Widgets[0].Map = "../x" }},
+		{"aggregate on heatmap", func(d *Dashboard) { d.Widgets[0].Type = "heatmap"; d.Widgets[0].Aggregate = "sum" }},
+		{"aggregate on table", func(d *Dashboard) { d.Widgets[0].Aggregate = "sum" }},
+		{"compare_field on table", func(d *Dashboard) { d.Widgets[0].CompareField = "prev" }},
+		{"sparkline bad aggregate", func(d *Dashboard) { d.Widgets[0].Type = "sparkline"; d.Widgets[0].Aggregate = "avg" }},
 		{"horizontal on table", func(d *Dashboard) { d.Widgets[0].Horizontal = true }},
 		{"bad slug", func(d *Dashboard) { d.Slug = "Bad Slug" }},
 		{"duplicate dataset", func(d *Dashboard) {

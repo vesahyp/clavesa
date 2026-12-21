@@ -86,13 +86,18 @@ func LocalRoutes() []string {
 }
 
 // localRoute reports whether a local workspace answers path: the exact
-// routes above, a dashboard spec (/dashboards/<slug>, ADR-036) and a
+// routes above, a dashboard spec (/dashboards/<slug>, ADR-036), a map of
+// a region_map (/dashboards/maps/<name>, ADR-045) and a
 // table's snapshots (/data/tables/<db>/<table>/snapshots, ADR-036).
 func localRoute(path string) bool {
 	if localRoutes[path] {
 		return true
 	}
 	if rest, ok := strings.CutPrefix(path, "/dashboards/"); ok && rest != "" && !strings.Contains(rest, "/") {
+		return true
+	}
+	// The shapes of a region_map (ADR-045), from the published tree.
+	if rest, ok := strings.CutPrefix(path, "/dashboards/maps/"); ok && rest != "" && !strings.Contains(rest, "/") {
 		return true
 	}
 	if rest, ok := strings.CutPrefix(path, "/data/tables/"); ok {

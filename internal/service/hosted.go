@@ -397,6 +397,16 @@ func HostedTreeFiles(root string, pipelineDirs []string) ([]HostedTreeFile, erro
 			files = append(files, HostedTreeFile{Key: dir + "/" + name, Path: filepath.Join(root, dir, name)})
 		}
 	}
+	// The maps of region_map widgets (ADR-045): GeoJSON shapes, no data.
+	if entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(DashboardMapsDir))); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !e.Type().IsRegular() || !strings.HasSuffix(name, ".geojson") || hostedTreeDenied(name) {
+				continue
+			}
+			files = append(files, HostedTreeFile{Key: DashboardMapsDir + "/" + name, Path: filepath.Join(root, filepath.FromSlash(DashboardMapsDir), name)})
+		}
+	}
 	// Sources, notebooks and the runner requirements (parity slice 4),
 	// read-only views of what is deployed. hostedTreeExtras says what each
 	// one may carry.

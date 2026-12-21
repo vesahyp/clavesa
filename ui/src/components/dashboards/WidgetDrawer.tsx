@@ -1027,6 +1027,133 @@ function FieldMapping({
           />
         </>
       )}
+      {t === "sparkline" && (
+        <>
+          <ColumnSelect
+            label="X field"
+            value={widget.x_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, x_field: v })}
+          />
+          <ColumnSelect
+            label="Value field"
+            value={widget.value_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, value_field: v })}
+            expect="numeric"
+          />
+          <label className="flex flex-col gap-1 text-xs">
+            Number
+            <select
+              data-testid="widget-aggregate"
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              value={widget.aggregate || "sum"}
+              onChange={(e) => onChange({ ...widget, aggregate: e.target.value === "sum" ? "" : e.target.value })}
+            >
+              <option value="sum">Sum of the rows</option>
+              <option value="last">Last row</option>
+            </select>
+          </label>
+          <ColumnSelect
+            label="Compare with (optional)"
+            value={widget.compare_field ?? ""}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, compare_field: v })}
+            expect="numeric"
+          />
+        </>
+      )}
+      {t === "heatmap" && (
+        <>
+          <ColumnSelect
+            label="Column field"
+            value={widget.x_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, x_field: v })}
+          />
+          <ColumnSelect
+            label="Row field"
+            value={widget.y_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, y_field: v })}
+          />
+          <ColumnSelect
+            label="Value field"
+            value={widget.value_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, value_field: v })}
+            expect="numeric"
+          />
+        </>
+      )}
+      {t === "funnel" && (
+        <>
+          <ColumnSelect
+            label={widget.series_fields.length >= 2 ? "Funnel name field" : "Step field"}
+            value={widget.x_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, x_field: v })}
+          />
+          {widget.series_fields.length < 2 && (
+            <ColumnSelect
+              label="Value field"
+              value={widget.value_field}
+              columns={columns}
+              onChange={(v) => onChange({ ...widget, value_field: v })}
+              expect="numeric"
+            />
+          )}
+          <ColumnMultiSelect
+            label="Step columns (optional: a funnel per row)"
+            value={widget.series_fields}
+            columns={columns}
+            exclude={widget.x_field}
+            onChange={(v) => onChange({ ...widget, series_fields: v })}
+            expect="numeric"
+          />
+        </>
+      )}
+      {t === "region_map" && (
+        <>
+          <label className="flex flex-col gap-1 text-xs">
+            Map (.clavesa/maps/&lt;map&gt;.geojson)
+            <input
+              data-testid="widget-map"
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              value={widget.map ?? ""}
+              onChange={(e) => onChange({ ...widget, map: e.target.value })}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs">
+            Feature property (default name)
+            <input
+              data-testid="widget-region-key"
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              value={widget.region_key ?? ""}
+              onChange={(e) => onChange({ ...widget, region_key: e.target.value })}
+            />
+          </label>
+          <ColumnSelect
+            label="Region field"
+            value={widget.region_field ?? ""}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, region_field: v })}
+          />
+          <ColumnSelect
+            label="Value field"
+            value={widget.value_field}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, value_field: v })}
+            expect="numeric"
+          />
+          <ColumnSelect
+            label="Tooltip field"
+            value={widget.tooltip_field ?? ""}
+            columns={columns}
+            onChange={(v) => onChange({ ...widget, tooltip_field: v })}
+          />
+        </>
+      )}
       {t === "world_map" && (
         <>
           <ColumnSelect
@@ -1114,6 +1241,10 @@ const DEFAULT_SIZE: Record<DashboardWidget["type"], { w: number; h: number }> = 
   donut: { w: 4, h: 4 },
   table: { w: 6, h: 5 },
   world_map: { w: 6, h: 5 },
+  sparkline: { w: 3, h: 2 },
+  heatmap: { w: 12, h: 4 },
+  funnel: { w: 6, h: 4 },
+  region_map: { w: 6, h: 6 },
 };
 
 const FALLBACK_SIZE = { w: 6, h: 4 };

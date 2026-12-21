@@ -225,6 +225,7 @@ func toServiceDashboard(d api.Dashboard) tuiservice.Dashboard {
 			ValueField: x.ValueField, XField: x.XField, YField: x.YField,
 			SeriesFields: x.SeriesFields, LineField: x.LineField, Horizontal: x.Horizontal,
 			RegionField: x.RegionField, TooltipField: x.TooltipField, Headline: x.Headline,
+			Aggregate: x.Aggregate, CompareField: x.CompareField, Map: x.Map, RegionKey: x.RegionKey,
 			Layout: tuiservice.DashboardWidgetLayout{X: x.Layout.X, Y: x.Layout.Y, W: x.Layout.W, H: x.Layout.H},
 		}
 	}
@@ -254,6 +255,7 @@ func toAPIDashboard(d tuiservice.Dashboard) api.Dashboard {
 			ValueField: x.ValueField, XField: x.XField, YField: x.YField,
 			SeriesFields: x.SeriesFields, LineField: x.LineField, Horizontal: x.Horizontal,
 			RegionField: x.RegionField, TooltipField: x.TooltipField, Headline: x.Headline,
+			Aggregate: x.Aggregate, CompareField: x.CompareField, Map: x.Map, RegionKey: x.RegionKey,
 			Layout: api.DashboardWidgetLayout{X: x.Layout.X, Y: x.Layout.Y, W: x.Layout.W, H: x.Layout.H},
 		}
 	}

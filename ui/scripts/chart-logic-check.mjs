@@ -88,6 +88,53 @@ try {
   eq("the tail folds into a grey Other", [many.length, many.at(-1).name, many.at(-1).slot], [8, "Other", -1]);
   eq("zero and negative values are dropped", L.pieSlices([{ name: "a", value: 0 }, { name: "b", value: -1 }], 7).length, 0);
 
+  // Sparkline tile: sum by default, last on request; text and empty
+  // cells left out; no change against a missing or zero base.
+  eq("spark sum", L.sparkValue([1, "2", null, "", "x", 3], undefined), 6);
+  eq("spark sum named", L.sparkValue([1, 2], "sum"), 3);
+  eq("spark last", L.sparkValue([5, 7, "", null], "last"), 7);
+  eq("spark none", L.sparkValue(["", null], "sum"), null);
+  eq("spark change", L.sparkChange(150, 100), 0.5);
+  eq("spark change down", L.sparkChange(50, 100), -0.5);
+  eq("spark change zero base", L.sparkChange(5, 0), null);
+  eq("spark change no base", L.sparkChange(5, null), null);
+  eq("spark base sum", L.sparkBase([1, "2", 3], "sum"), 6);
+  eq("spark base sum, a row without", L.sparkBase([null, "", 3], undefined), null);
+  eq("spark base last", L.sparkBase([null, 4], "last"), 4);
+  eq("spark base last, missing", L.sparkBase([4, null], "last"), null);
+  eq("spark base no rows", L.sparkBase([], "sum"), null);
+
+  // Heatmap: categories in row order; whole numbers fill their range;
+  // duplicates summed; a cell no row names stays null.
+  eq("heat axis order", L.heatAxis(["Mon", "Tue", "Mon", "Sun"]), ["Mon", "Tue", "Sun"]);
+  eq("heat axis ints fill", L.heatAxis([3, "0", 2]), ["0", "1", "2", "3"]);
+  eq("heat axis ints too wide", L.heatAxis([0, 500], 100), ["0", "500"]);
+  const g = L.heatGrid([["0", "Mon", 2], ["2", "Mon", 1], ["0", "Tue", "4"], ["0", "Mon", 3], ["1", "Tue", ""]], 0, 1, 2);
+  eq("heat xs", g.xs, ["0", "1", "2"]);
+  eq("heat ys", g.ys, ["Mon", "Tue"]);
+  eq("heat cells", g.cells, [[5, null, 1], [4, null, null]]);
+  eq("heat max", g.max, 5);
+  eq("label every 24 in 8", L.labelEvery(24, 8), 3);
+  eq("label every 7 in 8", L.labelEvery(7, 8), 1);
+
+  // Funnel: one funnel of rows in row order, or one per row over step
+  // columns; shares of the first and of the previous step; none after 0.
+  const f1 = L.funnels([["visit", 200], ["view", "50"], ["tap", 0], ["share", 0]], 0, 1);
+  eq("funnel one", f1.length, 1);
+  eq("funnel labels", f1[0].steps.map((s) => s.label), ["visit", "view", "tap", "share"]);
+  eq("funnel of first", f1[0].steps.map((s) => s.ofFirst), [1, 0.25, 0, 0]);
+  eq("funnel of prev", f1[0].steps.map((s) => s.ofPrev), [null, 0.25, 0, null]);
+  const f2 = L.funnels([["a", 10, 5, 1], ["b", 0, 0, 0]], 0, -1, [{ idx: 1, name: "view" }, { idx: 2, name: "shown" }, { idx: 3, name: "click" }]);
+  eq("funnel per row", f2.map((f) => f.name), ["a", "b"]);
+  eq("funnel per row values", f2[0].steps.map((s) => [s.label, s.value, s.ofPrev]), [["view", 10, null], ["shown", 5, 0.5], ["click", 1, 0.2]]);
+  eq("funnel zero first", f2[1].steps.map((s) => s.ofFirst), [null, null, null]);
+
+  // Region map: names matched trimmed and in any case, repeats summed,
+  // the data's regions the map lacks listed.
+  const rv = L.regionValues([[" Uusimaa ", 3], ["uusimaa", 2], ["Lappi", "4"], ["", 9], ["Kainuu", ""]], 0, 1);
+  eq("region values", [...rv.entries()], [["uusimaa", 5], ["lappi", 4]]);
+  eq("region unmatched", L.unmatchedRegions(rv, ["Uusimaa", "Kainuu"]), ["lappi"]);
+
   // Table values: ID-like by value, never by column name.
   for (const v of ["3eb7001f-7cf2-41e4-834a-f9b05c2c91f6", "local-4c900d2a20d43b2e6c7029463b51a60a", "a1b2c3d4"])
     eq(`"${v}" is an ID`, L.isIdLike(v), true);

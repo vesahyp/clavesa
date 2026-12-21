@@ -43,7 +43,16 @@ var dashboardWidgetTypes = map[string]bool{
 	"donut":       true,
 	"table":       true,
 	"world_map":   true,
+	"sparkline":   true,
+	"heatmap":     true,
+	"funnel":      true,
+	"region_map":  true,
 }
+
+// sparklineAggregates are the values a sparkline's aggregate takes: the
+// tile's number is the sum of value_field over the rows (the default) or
+// the value of the last row.
+var sparklineAggregates = map[string]bool{"": true, "sum": true, "last": true}
 
 // dashboardControlTypes is the set of dashboard-level control types the
 // editor and renderer know how to handle. Mirrors the widget enum —
@@ -95,6 +104,19 @@ type DashboardWidget struct {
 	// widget types serialise unchanged.
 	RegionField  string                `json:"region_field,omitempty"`
 	TooltipField string                `json:"tooltip_field,omitempty"`
+	// Aggregate + CompareField are sparkline-only: the tile's number is
+	// the sum (default) or the last value of value_field over the rows in
+	// x_field order, and CompareField, when set, is a column of the same
+	// rows that the number is compared with (aggregated the same way), shown
+	// as a percent change only when every row it reads has a value. What
+	// the comparison means is the dataset's SQL.
+	Aggregate    string                `json:"aggregate,omitempty"`
+	CompareField string                `json:"compare_field,omitempty"`
+	// Map + RegionKey are region_map-only: Map names the workspace's
+	// .clavesa/maps/<map>.geojson, and RegionKey the feature property whose
+	// value matches region_field (default "name").
+	Map          string                `json:"map,omitempty"`
+	RegionKey    string                `json:"region_key,omitempty"`
 	Layout       DashboardWidgetLayout `json:"layout"`
 	// Headline marks the widget as one the workspace picks for its home
 	// page card (ADR-045).
@@ -747,6 +769,18 @@ func validateDashboard(d Dashboard) error {
 		}
 		if w.Horizontal && w.Type != "bar" {
 			return fmt.Errorf("widget %q: horizontal is only valid on type bar, not %q", w.ID, w.Type)
+		}
+		if (w.Aggregate != "" || w.CompareField != "") && w.Type != "sparkline" {
+			return fmt.Errorf("widget %q: aggregate and compare_field are only valid on type sparkline, not %q", w.ID, w.Type)
+		}
+		if (w.Map != "" || w.RegionKey != "") && w.Type != "region_map" {
+			return fmt.Errorf("widget %q: map and region_key are only valid on type region_map, not %q", w.ID, w.Type)
+		}
+		if w.Type == "region_map" && !validDatasetName(w.Map) {
+			return fmt.Errorf("widget %q: region_map needs map, the name of a file .clavesa/maps/<map>.geojson (lowercase letters, digits, dash, underscore)", w.ID)
+		}
+		if !sparklineAggregates[w.Aggregate] {
+			return fmt.Errorf("widget %q: aggregate %q is not sum or last", w.ID, w.Aggregate)
 		}
 		if !names[w.Dataset] {
 			return fmt.Errorf("widget %q: references unknown dataset %q", w.ID, w.Dataset)

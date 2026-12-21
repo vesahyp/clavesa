@@ -54,6 +54,10 @@ type DashboardWidget struct {
 	// when re-serializing a dashboard, blanking the choropleth.
 	RegionField  string                `json:"region_field,omitempty"`
 	TooltipField string                `json:"tooltip_field,omitempty"`
+	Aggregate    string                `json:"aggregate,omitempty"`
+	CompareField string                `json:"compare_field,omitempty"`
+	Map          string                `json:"map,omitempty"`
+	RegionKey    string                `json:"region_key,omitempty"`
 	Layout       DashboardWidgetLayout `json:"layout"`
 	Headline     bool                  `json:"headline,omitempty"`
 }
@@ -167,6 +171,18 @@ type DashboardsHandler struct {
 	// translated at deploy instead of translating (ADR-034).
 	deployedQueryFn DeployedQueryFunc
 	headlinesFn     HeadlinesFunc
+	mapFn           MapFunc
+}
+
+// MapFunc returns the GeoJSON of a region_map's map by name;
+// os.ErrNotExist when the workspace has no such map.
+type MapFunc func(ctx context.Context, name string) ([]byte, error)
+
+// WithMaps serves GET /dashboards/maps/{name}, the shapes of region_map
+// widgets. Without it the route answers 404.
+func (h *DashboardsHandler) WithMaps(fn MapFunc) *DashboardsHandler {
+	h.mapFn = fn
+	return h
 }
 
 // WithHeadlines serves GET /dashboards/headlines (ADR-045). Without it the
@@ -244,6 +260,7 @@ func (h *DashboardsHandler) RegisterRoutes(mux httputil.Router) {
 	mux.HandleFunc("POST /dashboards", h.create)
 	// More specific than {slug}, so it wins; the slug "headlines" is refused.
 	mux.HandleFunc("GET /dashboards/headlines", h.headlines)
+	mux.HandleFunc("GET /dashboards/maps/{name}", h.dashboardMap)
 	mux.HandleFunc("GET /dashboards/{slug}", h.get)
 	mux.HandleFunc("PUT /dashboards/{slug}", h.put)
 	mux.HandleFunc("DELETE /dashboards/{slug}", h.delete)
@@ -275,6 +292,26 @@ func (h *DashboardsHandler) headlines(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httputil.WriteJSON(w, http.StatusOK, DashboardHeadlinesResponse{Headlines: out})
+}
+
+func (h *DashboardsHandler) dashboardMap(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if h.mapFn == nil {
+		httputil.WriteError(w, http.StatusNotFound, "map not found: "+name)
+		return
+	}
+	body, err := h.mapFn(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			httputil.WriteError(w, http.StatusNotFound, "map not found: "+name+" (a region_map reads .clavesa/maps/"+name+".geojson)")
+			return
+		}
+		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/geo+json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 func (h *DashboardsHandler) get(w http.ResponseWriter, r *http.Request) {

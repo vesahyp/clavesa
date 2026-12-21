@@ -155,6 +155,35 @@ func TestDashboardsListAndGet(t *testing.T) {
 	}
 }
 
+// The map route returns a region_map's GeoJSON as is, 404 for an unknown
+// map, and 404 when the handler has no maps.
+func TestDashboardsMap(t *testing.T) {
+	body := `{"type":"FeatureCollection","features":[]}`
+	h := api.NewDashboardsHandler(newFakeStore()).WithMaps(func(_ context.Context, name string) ([]byte, error) {
+		if name == "regions" {
+			return []byte(body), nil
+		}
+		return nil, os.ErrNotExist
+	})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/dashboards/maps/regions", nil))
+	if rr.Code != http.StatusOK || rr.Body.String() != body || rr.Header().Get("Content-Type") != "application/geo+json" {
+		t.Fatalf("map = %d %q %q", rr.Code, rr.Header().Get("Content-Type"), rr.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/dashboards/maps/other", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("unknown map = %d, want 404", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	newDashboardsMux(t, newFakeStore(), nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/dashboards/maps/regions", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("no maps = %d, want 404", rr.Code)
+	}
+}
+
 // TestDashboardsGetMissing returns 404, not 500 — the UI differentiates
 // "the slug you bookmarked is gone" from "server is broken."
 func TestDashboardsGetMissing(t *testing.T) {

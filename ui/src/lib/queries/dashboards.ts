@@ -61,6 +61,14 @@ const DashboardWidget = z.object({
   // and an optional column shown in the hover tooltip.
   region_field: z.string().optional().default(""),
   tooltip_field: z.string().optional().default(""),
+  // sparkline-only: the tile's number is the sum (default) or the last
+  // value of value_field; compare_field is a column it is compared with.
+  aggregate: z.string().optional(),
+  compare_field: z.string().optional(),
+  // region_map-only: the workspace's map (.clavesa/maps/<map>.geojson) and
+  // the feature property that region_field matches (default "name").
+  map: z.string().optional(),
+  region_key: z.string().optional(),
   layout: DashboardWidgetLayout,
   // ADR-045: the workspace picks this widget for its home page card.
   headline: z.boolean().optional(),
@@ -231,6 +239,37 @@ export function paramsCacheKey(
  * callers can share it. Reuse the `["dashboards","query",dir,sql,params]`
  * query key when caching so all three paths hit one cache entry.
  */
+// DashboardMap is the GeoJSON of a region_map: a FeatureCollection.
+// Geometry is passed to d3-geo as is.
+const DashboardMap = z.object({
+  type: z.literal("FeatureCollection"),
+  features: z.array(
+    z
+      .object({
+        type: z.string(),
+        properties: z.record(z.string(), z.unknown()).nullable().optional(),
+        geometry: z.unknown(),
+      })
+      .passthrough(),
+  ),
+});
+export type DashboardMap = z.infer<typeof DashboardMap>;
+
+/** The shapes of a region_map, GET /dashboards/maps/<name>. A map seldom changes: cached for the session. */
+export function useDashboardMap(name: string, apiBase?: string) {
+  return useQuery({
+    queryKey: ["dashboards", "map", name, ...(apiBase ? [apiBase] : [])],
+    enabled: Boolean(name),
+    staleTime: Infinity,
+    retry: false,
+    queryFn: () =>
+      requestParsed(`/dashboards/maps/${encodeURIComponent(name)}`, DashboardMap, {
+        errorLabel: `GET /dashboards/maps/${name}`,
+        apiBase,
+      }),
+  });
+}
+
 export async function runDashboardQuery(
   dir: string,
   sql: string,

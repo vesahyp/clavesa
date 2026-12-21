@@ -168,6 +168,7 @@ func registerWorkspaceRoutes(d WorkspaceDeps, r httputil.Router) {
 	// widget-SQL query rides the same Service.Query seam as /data/query.
 	dashboardsHandler := api.NewDashboardsHandler(dashboardStoreBridge{svc: svc}).
 		WithHeadlines(dashboardStoreBridge{svc: svc}.Headlines).
+		WithMaps(svc.DashboardMap).
 		WithQueryService(func(ctx context.Context, sql, dir string, maxRows int) (*observability.QueryResult, error) {
 			return svc.Query(ctx, sql, tuiservice.QueryOptions{Dir: dir, MaxRows: maxRows})
 		})

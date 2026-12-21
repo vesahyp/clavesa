@@ -65,8 +65,19 @@ import {
   type LegendItem,
 } from "./chartKit";
 
-import { isIdLike, pieSlices, xFormat } from "./chartLogic";
+import {
+  funnels,
+  heatGrid,
+  isIdLike,
+  labelEvery,
+  pieSlices,
+  sparkBase,
+  sparkChange,
+  sparkValue,
+  xFormat,
+} from "./chartLogic";
 import { WidgetShell } from "./WidgetShell";
+import { RegionMap } from "./RegionMap";
 import { WorldMap } from "./WorldMap";
 
 interface WidgetProps {
@@ -107,6 +118,10 @@ const KNOWN_TYPES = new Set([
   "donut",
   "table",
   "world_map",
+  "sparkline",
+  "heatmap",
+  "funnel",
+  "region_map",
 ]);
 
 export function Widget({ widget, sql, dir, params, inGrid = false, order = 0, apiBase }: WidgetProps) {
@@ -161,7 +176,7 @@ export function Widget({ widget, sql, dir, params, inGrid = false, order = 0, ap
   // A stat tile shows one value: its "1 row" says nothing and pushes the
   // title onto three lines in half a phone row.
   const headerExtra =
-    data && data.rows.length > 0 && widget.type !== "big_number"
+    data && data.rows.length > 0 && widget.type !== "big_number" && widget.type !== "sparkline"
       ? `${formatRowCount(data.rows.length)}${data.truncated ? "+" : ""}`
       : null;
 
@@ -190,7 +205,7 @@ export function Widget({ widget, sql, dir, params, inGrid = false, order = 0, ap
           data-testid="widget-body"
         >
           <InViewContext.Provider value={inView}>
-            <WidgetBody widget={widget} data={data} sql={sql} />
+            <WidgetBody widget={widget} data={data} sql={sql} apiBase={apiBase} />
           </InViewContext.Provider>
         </div>
       )}
@@ -203,9 +218,11 @@ interface WidgetBodyProps {
   data: DashboardQueryResult;
   /** The dataset SQL, read only to name a series called y, x or value. */
   sql?: string;
+  /** Another workspace's API (a headline on the home page): where a region_map reads its map. */
+  apiBase?: string;
 }
 
-function WidgetBody({ widget, data, sql }: WidgetBodyProps) {
+function WidgetBody({ widget, data, sql, apiBase }: WidgetBodyProps) {
   switch (widget.type) {
     case "big_number":
       return <BigNumberBody widget={widget} data={data} />;
@@ -223,6 +240,25 @@ function WidgetBody({ widget, data, sql }: WidgetBodyProps) {
       return <PieBody widget={widget} data={data} variant="donut" />;
     case "table":
       return <TableBody2 data={data} />;
+    case "sparkline":
+      return <SparklineBody widget={widget} data={data} />;
+    case "heatmap":
+      return <HeatmapBody widget={widget} data={data} />;
+    case "funnel":
+      return <FunnelBody widget={widget} data={data} />;
+    case "region_map":
+      return (
+        <RegionMap
+          data={data}
+          map={widget.map ?? ""}
+          regionKeyProp={widget.region_key ?? ""}
+          regionField={widget.region_field ?? ""}
+          valueField={widget.value_field ?? ""}
+          tooltipField={widget.tooltip_field ?? ""}
+          apiBase={apiBase}
+          format={formatNumber}
+        />
+      );
     case "world_map":
       return (
         <WorldMap
@@ -304,6 +340,228 @@ function BigNumberBody({ widget, data }: WidgetBodyProps) {
           <TooltipContent className="tabular-nums">{exact}</TooltipContent>
         </UITooltip>
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// sparkline — a stat tile with its trend: the sum (or last value) of
+// value_field over the rows, a small chart of the rows in x_field order,
+// and the change against compare_field when the widget names one
+// ---------------------------------------------------------------------------
+
+function SparklineBody({ widget, data }: WidgetBodyProps) {
+  const gradientId = `spark-${useId().replace(/:/g, "")}`;
+  const motion = useChartMotion(data);
+  const xIdx = pickColumn(data, widget.x_field, 0);
+  const vIdx = pickColumn(data, widget.value_field, 1);
+  const cIdx = widget.compare_field ? pickColumn(data, widget.compare_field, -1) : -1;
+  if (xIdx < 0 || vIdx < 0) return <NoFieldsHint />;
+  const value = sparkValue(data.rows.map((r) => r[vIdx]), widget.aggregate);
+  const change =
+    cIdx >= 0 ? sparkChange(value, sparkBase(data.rows.map((r) => r[cIdx]), widget.aggregate)) : null;
+  const valueName = data.columns[vIdx]?.name ?? "";
+  const pct = isPercent(widget.title, valueName) ? "%" : "";
+  const display = value === null ? "—" : compactNumber(value) + pct;
+  const exact = value === null ? "—" : formatNumber(value) + pct;
+  const color = SERIES_PALETTE[0];
+  const xf = xFormat(data.rows.map((row) => row[xIdx]));
+  const points = data.rows.map((row) => ({ x: row[xIdx], y: Number(row[vIdx]) }));
+  const changeText =
+    change === null
+      ? null
+      : `${change > 0 ? "▲ +" : change < 0 ? "▼ −" : ""}${Math.abs(change * 100).toLocaleString("en-US", {
+          maximumFractionDigits: Math.abs(change) < 0.1 ? 1 : 0,
+        })} %`;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="sparkline">
+      <div className="flex items-baseline gap-2 px-4 pt-1">
+        <span
+          className="text-[1.75rem] font-semibold leading-none tracking-tight text-foreground tabular-nums md:text-4xl"
+          data-testid="stat-value"
+          title={exact !== display ? exact : undefined}
+        >
+          {display}
+        </span>
+        {changeText && (
+          <span className="text-xs tabular-nums text-muted-foreground" data-testid="spark-change">
+            {changeText}{" "}
+            <span className="whitespace-nowrap">vs {(widget.compare_field ?? "").replace(/_/g, " ")}</span>
+          </span>
+        )}
+      </div>
+      {points.length > 1 && (
+        <div className="min-h-10 flex-1 px-2 pb-2" data-testid="widget-chart" data-point-count={points.length}>
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={points} margin={{ top: 6, right: 8, left: 8, bottom: 2 }}>
+              <defs>
+                <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={color} stopOpacity={0.25} />
+                  <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <XAxis dataKey="x" hide />
+              <YAxis hide domain={[0, "auto"]} />
+              <Tooltip
+                cursor={{ stroke: CURSOR_STROKE, strokeDasharray: "3 3" }}
+                content={(p) => <ChartTooltip {...p} format={formatNumber} labelFormat={xf.heading} />}
+              />
+              <Area
+                type="linear"
+                dataKey="y"
+                name={valueName}
+                stroke={color}
+                strokeWidth={1.75}
+                fill={`url(#${gradientId})`}
+                dot={false}
+                activeDot={{ r: 3.5, fill: color, stroke: SURFACE, strokeWidth: 2 }}
+                {...motion.line}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// heatmap — value_field per (x_field, y_field) cell: columns from x, rows
+// from y, in the order the rows bring them (whole numbers fill their
+// range). One hue, stronger for a larger value; a tap or hover names the
+// cell under the grid.
+// ---------------------------------------------------------------------------
+
+function HeatmapBody({ widget, data }: WidgetBodyProps) {
+  const [picked, setPicked] = useState<[number, number] | null>(null);
+  const xIdx = pickColumn(data, widget.x_field, 0);
+  const yIdx = pickColumn(data, widget.y_field, 1);
+  const vIdx = pickColumn(data, widget.value_field, 2);
+  if (xIdx < 0 || yIdx < 0 || vIdx < 0) return <NoFieldsHint />;
+  const g = heatGrid(data.rows, xIdx, yIdx, vIdx);
+  const color = SERIES_PALETTE[0];
+  const every = labelEvery(g.xs.length, 8);
+  const valueName = data.columns[vIdx]?.name ?? "";
+  const fill = (n: number | null) =>
+    n === null || n === 0 || g.max === 0
+      ? undefined
+      : `color-mix(in srgb, ${color} ${Math.round(18 + (82 * n) / g.max)}%, transparent)`;
+  const caption = picked
+    ? `${g.ys[picked[0]]} · ${g.xs[picked[1]]}: ${formatNumber(g.cells[picked[0]][picked[1]] ?? 0)} ${valueName.replace(/_/g, " ")}`
+    : `Highest ${formatNumber(g.max)} ${valueName.replace(/_/g, " ")}. Tap a cell.`;
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-1.5 px-4 pb-3 pt-1 text-[10.5px] text-muted-foreground"
+      data-testid="heatmap"
+      data-cells={g.xs.length * g.ys.length}
+    >
+      <div
+        className="grid min-h-0 flex-1 gap-[2px]"
+        style={{
+          gridTemplateColumns: `auto repeat(${g.xs.length}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${g.ys.length}, minmax(6px, 1fr)) auto`,
+        }}
+        onMouseLeave={() => setPicked(null)}
+      >
+        {g.ys.map((y, r) => (
+          <Fragment key={`r${r}`}>
+            <span className="truncate pr-1.5 self-center">{y}</span>
+            {g.xs.map((x, c) => {
+              const n = g.cells[r][c];
+              const on = picked?.[0] === r && picked?.[1] === c;
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`${y} ${x}: ${n ?? 0}`}
+                  data-testid="heatmap-cell"
+                  className={cn(
+                    "min-h-0 rounded-[3px] bg-muted/60 outline-none",
+                    on && "ring-2 ring-foreground/70",
+                  )}
+                  style={{ background: fill(n) }}
+                  onClick={() => setPicked(on ? null : [r, c])}
+                  onMouseEnter={() => setPicked([r, c])}
+                />
+              );
+            })}
+          </Fragment>
+        ))}
+        <span />
+        {g.xs.map((x, c) => (
+          <span key={`x${c}`} className="overflow-visible whitespace-nowrap text-center">
+            {c % every === 0 ? x : ""}
+          </span>
+        ))}
+      </div>
+      <p className="tabular-nums" data-testid="heatmap-caption">
+        {caption}
+      </p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// funnel — steps in row order (x_field label, value_field count), or one
+// funnel per row with series_fields as its steps. Each step: a bar the
+// width of its share of the first step, its count, and its share of the
+// first and of the step before.
+// ---------------------------------------------------------------------------
+
+const pctText = (f: number | null) =>
+  f === null ? "–" : `${(f * 100).toLocaleString("en-US", { maximumFractionDigits: f < 0.1 ? 1 : 0 })} %`;
+
+/** A step's bar width in percent: its share of the first step; at least 1 when it has a value. */
+function barWidth(s: { value: number; ofFirst: number | null }, i: number): number {
+  const share = s.ofFirst ?? (i === 0 && s.value > 0 ? 1 : 0);
+  return Math.max(s.value > 0 ? 1 : 0, Math.min(100, share * 100));
+}
+
+function FunnelBody({ widget, data }: WidgetBodyProps) {
+  const xIdx = pickColumn(data, widget.x_field, 0);
+  const stepCols = (widget.series_fields ?? [])
+    .map((name) => ({ name, idx: data.columns.findIndex((c) => c.name === name) }))
+    .filter((c) => c.idx >= 0);
+  const grouped = stepCols.length >= 2;
+  const vIdx = grouped ? -1 : pickColumn(data, widget.value_field, 1);
+  if (xIdx < 0 || (!grouped && vIdx < 0)) return <NoFieldsHint />;
+  const list = funnels(data.rows, xIdx, vIdx, stepCols);
+  const color = SERIES_PALETTE[0];
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-3 pt-1 text-xs"
+      data-testid="funnel"
+      data-funnels={list.length}
+    >
+      {list.map((f, gi) => (
+        <div key={gi} className="flex flex-col gap-1.5">
+          {grouped && <div className="truncate font-medium text-foreground">{f.name || "—"}</div>}
+          {f.steps.map((s, i) => (
+            <div key={i} className="flex flex-col gap-0.5" data-testid="funnel-step">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-muted-foreground">{s.label.replace(/_/g, " ")}</span>
+                <span className="shrink-0 tabular-nums text-foreground">
+                  {formatNumber(s.value)}
+                  {i > 0 && (
+                    <span className="ml-1.5 text-muted-foreground">
+                      {pctText(s.ofFirst)} of first · {pctText(s.ofPrev)} of previous
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="h-2.5 overflow-hidden rounded-sm bg-muted/60">
+                <div
+                  className="h-full rounded-sm transition-[width] duration-700 ease-out motion-reduce:transition-none"
+                  style={{
+                    width: `${barWidth(s, i)}%`,
+                    background: color,
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
