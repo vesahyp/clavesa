@@ -69,6 +69,33 @@ func TestDrillSnapshotIsOptIn(t *testing.T) {
 	}
 }
 
+// ADR-045: the drill tree carries the maps of region_map widgets, so the
+// hosted UI can draw them. v2.34.7 dropped them at publish.
+func TestSummaryDrillCarriesMaps(t *testing.T) {
+	ws := snapshotWorkspace(t, "")
+	p := filepath.Join(ws, DashboardMapsDir, "areas.geojson")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"type":"FeatureCollection","features":[]}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := snapshotService(ws, catalogWithPath(ws))
+	d := svc.SummaryDrill(context.Background(), &WorkspaceSummary{Name: "site-traffic", Kind: "local"})
+	if got := d.Tree[DashboardMapsDir+"/areas.geojson"]; got != body {
+		t.Errorf("drill tree map = %q, want the file; keys %v", got, keysOf(d.Tree))
+	}
+}
+
+func keysOf(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
 // The snapshot publishes the dashboard values (widget results).
 func TestDrillSnapshotPublishesWidgets(t *testing.T) {
 	ws := snapshotWorkspace(t, `,"snapshot":true`)

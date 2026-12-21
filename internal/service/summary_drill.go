@@ -92,9 +92,11 @@ func (s *Service) SummaryDrill(ctx context.Context, sum *WorkspaceSummary) *Summ
 			}
 			// The workspace's shape, and its dashboard specs (ADR-036:
 			// their stored widget results are in Snapshot). Sources,
-			// notebooks and the runner requirements stay on the Mac.
+			// notebooks and the runner requirements stay on the Mac. The
+			// maps of region_map widgets go too (ADR-045): shapes, no data.
 			isSpec := strings.HasPrefix(f.Key, ".clavesa/dashboards/") || strings.HasPrefix(f.Key, "dashboards/")
-			if !strings.HasSuffix(f.Key, ".tf") && !strings.HasSuffix(f.Key, ".tfvars") && f.Key != "clavesa.json" && !isSpec {
+			isMap := strings.HasPrefix(f.Key, DashboardMapsDir+"/")
+			if !strings.HasSuffix(f.Key, ".tf") && !strings.HasSuffix(f.Key, ".tfvars") && f.Key != "clavesa.json" && !isSpec && !isMap {
 				continue
 			}
 			if body, err := os.ReadFile(f.Path); err == nil {

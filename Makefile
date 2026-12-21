@@ -115,9 +115,11 @@ test-go-race: ## The CLI package's unit tests three times under the race detecto
 
 # -count=1 on the integration suites: they exercise bin/clavesa and the
 # runner image — external artifacts Go's test cache can't see — so a
-# cached PASS can predate the binary it claims to verify.
+# cached PASS can predate the binary it claims to verify. test-cli has
+# 60m: under swap its bundle runs alone took over 20 min, and twice the
+# whole package passed 30m (2026-12-20, 2026-12-21).
 test-cli: $(if $(SKIP_BUILD),,build-bin) ## Build binary + CLI pipeline cycle (Go-driven); RUN=<regex> runs only the matching tests
-	go test -v -count=1 -timeout 30m -tags integration $(if $(RUN),-run '$(RUN)') ./tests/cli/...
+	go test -v -count=1 -timeout 60m -tags integration $(if $(RUN),-run '$(RUN)') ./tests/cli/...
 
 test-bots-spark: build-runner ## clavesa_bots.flag_bots on real Spark in the runner image: raw logs without sid/e, the session rule, missing columns (docker)
 	docker run --rm --entrypoint python3 -v $(CURDIR):/w -w /w $(RUNNER_IMAGE):$(RUNNER_VERSION) tests/runner/spark_clavesa_bots.py

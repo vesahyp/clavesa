@@ -12,6 +12,12 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.34.8] — 2026-12-21
+
+### Fixed
+
+- `workspace summary --publish` now carries the `.clavesa/maps/*.geojson` files, so a `region_map` draws in the hosted UI. v2.34.7 left them out and the hosted map answered 404.
+
 ## [v2.34.7] — 2026-12-21
 
 ### Added

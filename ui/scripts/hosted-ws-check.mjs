@@ -169,10 +169,13 @@ try {
     await page.locator("svg.recharts-surface, canvas, [data-testid^='widget']").first().waitFor({ timeout: WAIT_MS }).catch(() => {});
     await shot("07", "dashboard", async () => {
       const charts = await page.locator("svg.recharts-surface, canvas").count();
-      const failed = await page.getByText(/failed|error/i).count();
+      // A widget whose query fails says "Query failed" (WidgetShell). A
+      // dashboard may name errors itself (a widget titled "Errors per
+      // day"), so the check reads the failure state, not every "error".
+      const failed = await page.getByText(/query failed|failed to load/i).allInnerTexts();
       const bad = [];
       if (!charts) bad.push("no chart drawn");
-      if (failed) bad.push(`${failed} element(s) say failed or error`);
+      if (failed.length) bad.push(`${failed.length} widget(s) failed: ${failed.join(" | ").slice(0, 200)}`);
       return bad;
     });
   }
