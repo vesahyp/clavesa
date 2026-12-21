@@ -158,6 +158,49 @@ func TestRunner_PreviewSQLBinaryColumn(t *testing.T) {
 	}
 }
 
+// TestRunner_QueryServerBinaryColumn: the warm query worker (the local
+// table page, the hosted sample rows) answers a binary column as base64.
+// Its process is the Spark driver that hosts the Connect server, so
+// pyspark.sql.functions builds classic Columns there, which a Connect
+// DataFrame refuses ("'Column' object is not callable"); the preview
+// test above runs classic Spark and did not see it.
+func TestRunner_QueryServerBinaryColumn(t *testing.T) {
+	script := `
+import json, os, subprocess, sys, time, urllib.request
+env = dict(os.environ, CLAVESA_QUERY_SERVER="1", CLAVESA_QUERY_SERVER_PORT="8765")
+srv = subprocess.Popen([sys.executable, "/var/task/runner.py"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    for _ in range(240):
+        try:
+            if urllib.request.urlopen("http://127.0.0.1:8765/healthz", timeout=5).status == 200:
+                break
+        except Exception:
+            time.sleep(1)
+    req = urllib.request.Request("http://127.0.0.1:8765/query", data=json.dumps({"sql": "SELECT 1 AS id, unhex('FF00FE') AS sketch"}).encode(), headers={"Content-Type": "application/json"})
+    print(urllib.request.urlopen(req, timeout=120).read().decode())
+finally:
+    srv.kill()
+`
+	out := dockerRun(t, dockerOpts{
+		entrypoint: "python",
+		cmd:        []string{"-c", script},
+	})
+	var res struct {
+		Error string  `json:"error"`
+		Rows  [][]any `json:"rows"`
+	}
+	line := strings.TrimSpace(out)
+	if i := strings.LastIndex(line, "\n"); i >= 0 {
+		line = line[i+1:]
+	}
+	if err := json.Unmarshal([]byte(line), &res); err != nil {
+		t.Fatalf("parse output: %v\nout: %s", err, out)
+	}
+	if res.Error != "" || len(res.Rows) != 1 || res.Rows[0][1] != "/wD+" {
+		t.Fatalf("query server = %+v, want one row with sketch base64 /wD+", res)
+	}
+}
+
 func TestRunner_PreviewPython(t *testing.T) {
 	script := `
 from pyspark.sql.functions import udf

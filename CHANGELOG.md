@@ -12,6 +12,12 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.35.1] — 2026-12-21
+
+### Fixed
+
+- A table with a binary column shows its first rows on the local table page and in the hosted sample rows. v2.35.0 fixed the preview and `clavesa query --json`, but the warm query worker that serves the table page and the publish still failed with "'Column' object is not callable".
+
 ## [v2.35.0] — 2026-12-21
 
 ### Changed

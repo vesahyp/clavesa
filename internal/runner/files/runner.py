@@ -853,18 +853,23 @@ _BUNDLE_BOOTED = False
 def _binary_as_base64(df):
     """Top-level binary columns as base64 strings, so pandas' to_json can
     write them: raw bytes fail with "Unsupported UTF-8 sequence length when
-    encoding string". Other columns pass through unchanged. Works on a
-    classic and a Spark Connect DataFrame alike."""
+    encoding string". Other columns pass through unchanged.
+
+    SQL expressions, not pyspark.sql.functions: in the warm query worker
+    the process is the Spark driver that hosts the Connect server, so the
+    functions module builds classic Columns, which a Connect DataFrame
+    refuses ("'Column' object is not callable"). selectExpr works on a
+    classic and a Connect DataFrame alike."""
     fields = df.schema.fields
     if not any(f.dataType.typeName() == "binary" for f in fields):
         return df
-    from pyspark.sql import functions as F
 
-    return df.select(
+    def q(name: str) -> str:
+        return "`" + name.replace("`", "``") + "`"
+
+    return df.selectExpr(
         *[
-            F.base64(F.col(f"`{f.name}`")).alias(f.name)
-            if f.dataType.typeName() == "binary"
-            else F.col(f"`{f.name}`")
+            f"base64({q(f.name)}) AS {q(f.name)}" if f.dataType.typeName() == "binary" else q(f.name)
             for f in fields
         ]
     )

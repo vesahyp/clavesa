@@ -86,6 +86,9 @@ locals {
     # analytics/clavesa), each with its own Search Console rows (ADR-045).
     { name = "tennis-traffic", kind = "local" },
     { name = "kuuntele-traffic", kind = "local" },
+    # One view over every site workspace on the main Mac, read through
+    # kind=workspace sources (jeeves scripts/sites, ADR-046 point 7).
+    { name = "sites", kind = "local" },
   ]
 
   # Only cloud workspaces send events, so only their accounts may put
