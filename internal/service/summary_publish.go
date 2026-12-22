@@ -2,12 +2,15 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/vesahyp/clavesa/internal/observability"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,11 +159,11 @@ func (s *Service) PublishAfterRun(ctx context.Context) (*PublishResult, error) {
 // about 100 to 160 KB; the snapshot fills the rest.
 const PublishMaxBytes = 2 << 20
 
-// marshalWithinCap marshals sum, and when it is over max first drops the
-// oldest quarter of the largest event extract (ADR-038; marked
-// truncated, one note), then the snapshot's widget results, then its
-// table snapshots, one at a time, each with a note, until it fits. The
-// runs part is never dropped. When nothing is left to drop it returns
+// marshalWithinCap marshals sum, and when it is over max drops, until it
+// fits and with notes: the notebooks, the dashboard results for the other
+// select values, the filters' option lists, the sample rows, the oldest quarter of the largest event
+// extract (ADR-038; marked truncated), then the snapshot's widget results,
+// then its table snapshots. The runs part is never dropped. When nothing is left to drop it returns
 // the oversize body, as before.
 func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 	body, err := json.Marshal(sum)
@@ -210,7 +213,17 @@ func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 	for k, v := range snap.Samples {
 		samples[k] = v
 	}
-	snap.Widgets, snap.Snapshots, snap.Samples = widgets, snaps, samples
+	picks := maps.Clone(snap.Picks)
+	picksNoted := false
+	pickSize := make(map[string]int, len(picks))
+	for k, v := range picks {
+		b, _ := json.Marshal(v)
+		pickSize[k] = len(b)
+	}
+	pickOrder := slices.SortedFunc(maps.Keys(picks), func(a, b string) int {
+		return cmp.Or(pickSize[b]-pickSize[a], strings.Compare(a, b))
+	})
+	snap.Widgets, snap.Snapshots, snap.Samples, snap.Picks = widgets, snaps, samples, picks
 	events := append([]EventExtract(nil), snap.Events...)
 	snap.Events = events
 	eventsNoted := false
@@ -222,6 +235,18 @@ func marshalWithinCap(sum *WorkspaceSummary, max int) ([]byte, error) {
 			}
 		}
 		switch {
+		case len(pickOrder) > 0:
+			// They go before anything else of the snapshot, the largest first;
+			// every widget keeps its default's result.
+			delete(picks, pickOrder[0])
+			pickOrder = pickOrder[1:]
+			if !picksNoted {
+				snap.Notes = append(snap.Notes, "dashboard results for some picked values were left out: the published summary is capped at 2 MB")
+				picksNoted = true
+			}
+		case len(snap.Options) > 0:
+			snap.Options = nil
+			snap.Notes = append(snap.Notes, "the option lists of the dashboard filters were left out: the published summary is capped at 2 MB")
 		case len(samples) > 0:
 			// The sample rows are the least needed part (ADR-046): all go
 			// at once, with one note.

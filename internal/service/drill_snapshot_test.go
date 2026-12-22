@@ -133,6 +133,85 @@ func TestDrillSnapshotHeadlinesFirst(t *testing.T) {
 	}
 }
 
+// pickProvider answers the option query with three sites and any other
+// query with its own SQL, so a test sees which value a result is for.
+type pickProvider struct{ *fakeProvider }
+
+func (p pickProvider) Query(ctx context.Context, q observability.QueryQuery) (*observability.QueryResult, error) {
+	if _, err := p.fakeProvider.Query(ctx, q); err != nil {
+		return nil, err
+	}
+	rows := [][]string{{q.SQL}}
+	if strings.Contains(q.SQL, "DISTINCT site") {
+		rows = [][]string{{"a"}, {"b"}, {"c"}}
+	}
+	return &observability.QueryResult{Columns: []observability.SampleTableColumn{{Name: "v"}}, Rows: rows}, nil
+}
+
+// A select control's option list is published, and each dataset that reads
+// it has a result per option value; a value with no stored result gives
+// none, never the default's.
+func TestDrillSnapshotPublishesPicks(t *testing.T) {
+	ws := snapshotWorkspace(t, `,"snapshot":true`)
+	const steps, all, opts = "SELECT n FROM f WHERE site = {{site}} AND kind = {{kind}}", "SELECT n FROM f", "SELECT DISTINCT site FROM f"
+	spec := `{"slug":"runs","title":"R","datasets":[{"name":"steps","dir":"d","sql":"` + steps + `"},{"name":"all","dir":"d","sql":"` + all + `"}],"widgets":[],` +
+		`"controls":[{"name":"site","type":"select","default":"b","dir":"d","sql":"` + opts + `"},{"name":"kind","type":"select","options":["x","y"]}]}`
+	if err := os.WriteFile(filepath.Join(ws, ".clavesa/dashboards/runs.json"), []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	local := &fakeProvider{}
+	svc := New(ws).WithResolver(observability.NewResolver(ws, &fakeProvider{}, pickProvider{local}))
+	snap := svc.drillSnapshot(context.Background(), time.Now())
+	if snap == nil {
+		t.Fatal("no snapshot")
+	}
+	// The option list, the two defaults, and a and c for site, y for kind.
+	if len(local.querySQLs) != 6 {
+		t.Errorf("%d queries, want 6: %q", len(local.querySQLs), local.querySQLs)
+	}
+	if snap.Widgets[DashboardWidgetKey("d", opts)] != nil {
+		t.Error("the option list is among the widgets, where an older hosted server reads it")
+	}
+	if res := snap.StoredResult("d", opts, nil); res == nil || len(res.Rows) != 3 {
+		t.Errorf("option list = %+v; notes %v", res, snap.Notes)
+	}
+	for _, c := range []struct{ site, kind string }{{"a", "x"}, {"b", "x"}, {"c", "x"}, {"b", "y"}} {
+		res := snap.StoredResult("d", steps, map[string]string{"site": c.site, "kind": c.kind})
+		if res == nil || !strings.Contains(res.Rows[0][0], "'"+c.site+"'") || !strings.Contains(res.Rows[0][0], "'"+c.kind+"'") {
+			t.Errorf("site %s kind %s = %+v", c.site, c.kind, res)
+		}
+	}
+	for _, p := range []map[string]string{{"site": "zz", "kind": "x"}, {"site": "a", "kind": "y"}} {
+		if res := snap.StoredResult("d", steps, p); res != nil {
+			t.Errorf("%v has no published result, got %+v", p, res)
+		}
+	}
+	// A dataset that reads no control ignores the params.
+	if snap.StoredResult("d", all, map[string]string{"site": "a", "kind": "y"}) == nil {
+		t.Error("a dataset without placeholders has no result under a pick")
+	}
+}
+
+// Two select controls with no default: each is varied with the other at its
+// first value.
+func TestDrillSnapshotPicksWithoutDefaults(t *testing.T) {
+	ws := snapshotWorkspace(t, `,"snapshot":true`)
+	const sql = "SELECT n FROM f WHERE site = {{s1}} AND kind = {{s2}}"
+	spec := `{"slug":"runs","title":"R","datasets":[{"name":"n","dir":"d","sql":"` + sql + `"}],"widgets":[],` +
+		`"controls":[{"name":"s1","type":"select","dir":"d","sql":"SELECT DISTINCT site FROM f"},{"name":"s2","type":"select","dir":"d","sql":"SELECT DISTINCT site FROM g"}]}`
+	if err := os.WriteFile(filepath.Join(ws, ".clavesa/dashboards/runs.json"), []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(ws).WithResolver(observability.NewResolver(ws, &fakeProvider{}, pickProvider{&fakeProvider{}}))
+	snap := svc.drillSnapshot(context.Background(), time.Now())
+	if len(snap.Picks) != 5 || len(snap.Widgets) != 0 || len(snap.Options) != 2 {
+		t.Errorf("%d picks, %d widgets, %d option lists, want 5, 0, 2; notes %v", len(snap.Picks), len(snap.Widgets), len(snap.Options), snap.Notes)
+	}
+	if snap.StoredResult("d", sql, map[string]string{"s1": "c", "s2": "a"}) == nil {
+		t.Error("no result for s1 = c with s2 at its first value")
+	}
+}
+
 // Finding 3: the snapshot has its own time; a slow part is left out with
 // a note, and the publish still goes, with a live upload context.
 func TestDrillSnapshotBudget(t *testing.T) {

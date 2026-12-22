@@ -21,7 +21,7 @@
 //   07 outputs: catalog, schema, then the tables with row counts;
 //   08 a table (TABLE=<schema>/<table>, default the first) shows rows
 //   09 dashboards, 10 the dashboard DASHBOARD (default the first) with
-//      every widget drawn
+//      every widget drawn; with a select filter, another value is picked
 //   11 the More sheet lists the other pages
 //   then every More page: segments, notebooks, query, credentials,
 //   runner, unity-catalog, bundles. Each must open with no console error
@@ -279,8 +279,50 @@ try {
   await go(`/w/${ws}/dashboards`);
   await shot("09", "dashboards", async () => (slug ? [] : ["no dashboard listed"]));
   if (slug) {
+    const spec = await api(`/w/${ws}/api/dashboards/${encodeURIComponent(slug)}`);
+    const picker = (spec.controls ?? []).find((c) => c.type === "select" && c.sql);
+    // The answers of the dashboard's queries, by filter value and SQL.
+    const bodies = new Map();
+    if (picker)
+      page.on("response", async (res) => {
+        if (!res.url().endsWith("/dashboards/query")) return;
+        const q = JSON.parse(res.request().postData() || "{}");
+        const { columns, rows } = await res.json().catch(() => ({}));
+        bodies.set(`${q.params?.[picker.name]}|${q.sql}`, JSON.stringify([columns, rows]));
+      });
     await go(`/w/${ws}/dashboards/${encodeURIComponent(slug)}`);
     await page.locator("svg.recharts-surface, canvas, [data-testid^='widget']").first().waitFor({ timeout: WAIT_MS }).catch(() => {});
+    // A select filter lists its values, and another value than the shown
+    // one brings its own results: every dataset that reads the filter
+    // answers, and at least one differs.
+    const pickAnother = async (c) => {
+      const box = page.getByText(c.label || c.name, { exact: true }).locator("..").getByRole("combobox");
+      const shown = (await box.innerText()).trim();
+      await box.click();
+      const options = (await page.getByRole("option").allInnerTexts()).map((t) => t.trim());
+      const other = options.find((o) => o !== shown);
+      console.log(`     filter ${c.name}: ${shown}, ${options.length} option(s)`);
+      if (!other) return [`filter ${c.name} lists only ${options.join(", ") || "nothing"}`];
+      const before = new Map(bodies);
+      bodies.clear();
+      await page.getByRole("option", { name: other, exact: true }).click();
+      const deadline = Date.now() + WAIT_MS;
+      const reads = (spec.datasets ?? []).filter((d) => d.sql.includes(`{{${c.name}}}`) && spec.widgets.some((w) => w.dataset === d.name));
+      const waiting = () => reads.filter((d) => !bodies.has(`${other}|${d.sql}`));
+      while (waiting().length && Date.now() < deadline) await sleep(200);
+      await sleep(800);
+      const changed = reads.filter((d) => {
+        const [was, is] = [before.get(`${shown}|${d.sql}`), bodies.get(`${other}|${d.sql}`)];
+        return was && is && was !== is;
+      });
+      console.log(`     picked ${other}: ${reads.length - waiting().length} of ${reads.length} dataset(s) answered, ${changed.length} differ from ${shown}`);
+      const failed = await page.getByText(/query failed|failed to load/i).count();
+      return [
+        ...waiting().map((d) => `no answer for dataset ${d.name} with ${c.name} = ${other}`),
+        ...(reads.length && !changed.length ? [`${c.name} = ${other} does not differ from ${shown} in any dataset`] : []),
+        ...(failed ? [`${failed} widget(s) failed for ${c.name} = ${other}`] : []),
+      ];
+    };
     await shot("10", "dashboard", async () => {
       const charts = await page.locator("svg.recharts-surface, canvas").count();
       // A widget whose query fails says "Query failed" (WidgetShell). A
@@ -290,6 +332,7 @@ try {
       const bad = [];
       if (!charts) bad.push("no chart drawn");
       if (failed.length) bad.push(`${failed.length} widget(s) failed: ${failed.join(" | ").slice(0, 200)}`);
+      if (picker) bad.push(...(await pickAnother(picker)));
       return bad;
     });
   }

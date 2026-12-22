@@ -73,6 +73,34 @@ func TestMarshalWithinCapEventsFirst(t *testing.T) {
 	}
 }
 
+// TestMarshalWithinCapPicksFirst: the results for the other select values
+// go before the sample rows and the widgets, the largest first.
+func TestMarshalWithinCapPicksFirst(t *testing.T) {
+	res := func(n int) *observability.QueryResult {
+		return &observability.QueryResult{Rows: [][]string{{strings.Repeat("x", n)}}}
+	}
+	sum := &WorkspaceSummary{Name: "w", Drill: &SummaryDrill{Snapshot: &DrillSnapshot{
+		Widgets: map[string]*observability.QueryResult{"a": res(1)},
+		Picks:   map[string]*observability.QueryResult{"big": res(5000), "small": res(10)},
+		Samples: map[string]*observability.SampleTableResult{"d.t": {Rows: [][]string{{"1"}}}},
+	}}}
+	body, err := marshalWithinCap(sum, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got WorkspaceSummary
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	snap := got.Drill.Snapshot
+	if snap.Picks["big"] != nil || snap.Picks["small"] == nil || len(snap.Widgets) != 1 || len(snap.Samples) != 1 || len(snap.Notes) != 1 {
+		t.Errorf("snapshot = %+v", snap)
+	}
+	if len(sum.Drill.Snapshot.Picks) != 2 {
+		t.Error("the caller's summary was changed")
+	}
+}
+
 // TestEventExtractPacked: the packed JSON gives back the same rows.
 func TestEventExtractPacked(t *testing.T) {
 	x := EventExtract{Key: "k", Title: "s", Table: "d.t", Domain: "s", Truncated: true, Rows: [][]string{

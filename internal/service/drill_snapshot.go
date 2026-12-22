@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/vesahyp/clavesa/internal/dashboardsql"
 	"github.com/vesahyp/clavesa/internal/observability"
 	"github.com/vesahyp/clavesa/internal/workspace"
 )
@@ -35,6 +37,17 @@ type DrillSnapshot struct {
 	// Widgets is each dashboard dataset's result, keyed by
 	// DashboardWidgetKey(dir, dataset SQL).
 	Widgets map[string]*observability.QueryResult `json:"widgets,omitempty"`
+	// WidgetPicks is the select values each result in Widgets was computed
+	// with, for the datasets that read a select control; same keys.
+	WidgetPicks map[string]map[string]string `json:"widget_picks,omitempty"`
+	// Options is each select control's option list, keyed as Widgets by the
+	// control's dir and SQL. Not in Widgets: a hosted server from before
+	// Picks would then list values it answers with the default's result.
+	Options map[string]*observability.QueryResult `json:"options,omitempty"`
+	// Picks is each dataset's result for the other values of its select
+	// controls, keyed by DashboardPickKey. One control is varied at a time,
+	// the others at their default.
+	Picks map[string]*observability.QueryResult `json:"picks,omitempty"`
 	// Segments is each segment source's session rows (ADR-037), keyed
 	// as Widgets. They are kept apart from Widgets so that no dashboard
 	// query serves them, and the hosted server drops them from the
@@ -59,6 +72,44 @@ const SnapshotLimit = 20
 func DashboardWidgetKey(dir, sql string) string {
 	sum := sha256.Sum256([]byte(dir + "\n" + strings.TrimSpace(sql)))
 	return hex.EncodeToString(sum[:])
+}
+
+// SelectPicks returns the params of select controls that sql reads. Only a
+// time_range param has a dot in its name (<name>.start, <name>.end), and a
+// control name cannot hold one.
+func SelectPicks(sql string, params map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, m := range dashboardsql.PlaceholderRE.FindAllStringSubmatch(sql, -1) {
+		if v, ok := params[m[1]]; ok && !strings.Contains(m[1], ".") {
+			out[m[1]] = v
+		}
+	}
+	return out
+}
+
+// DashboardPickKey is the key of a dataset's stored result for picks.
+func DashboardPickKey(dir, sql string, picks map[string]string) string {
+	b, _ := json.Marshal(picks) // sorted keys
+	sum := sha256.Sum256([]byte(DashboardWidgetKey(dir, sql) + "\n" + string(b)))
+	return hex.EncodeToString(sum[:])
+}
+
+// StoredResult is the published result of a dashboard query, or nil when
+// none is stored for it. A select value the Mac did not publish has none:
+// the default's numbers are never given under another value's name. A time
+// range is not compared: its result is the default period's (ADR-036).
+func (d *DrillSnapshot) StoredResult(dir, sql string, params map[string]string) *observability.QueryResult {
+	key := DashboardWidgetKey(dir, sql)
+	picks := SelectPicks(sql, params)
+	// A snapshot from before WidgetPicks does not say what its results were
+	// computed with: it answers as it did then.
+	if stored, known := d.WidgetPicks[key]; !known || len(picks) == 0 || maps.Equal(stored, picks) {
+		if res := d.Widgets[key]; res != nil {
+			return res
+		}
+		return d.Options[key]
+	}
+	return d.Picks[DashboardPickKey(dir, sql, picks)]
 }
 
 // CatalogTableRef is one table of a catalog snapshot, for its snapshots.
@@ -140,7 +191,7 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 		}
 	}
 
-	s.snapshotDashboards(ctx, snap, now, outOfTime)
+	boards := s.snapshotDashboards(ctx, snap, now, outOfTime)
 	// Event sources (ADR-038) last: the dashboards and table snapshots
 	// were published before them and keep their time, and at the cap the
 	// oldest events go first (marshalWithinCap).
@@ -158,6 +209,9 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 	if len(tables) > 0 {
 		s.snapshotSamples(ctx, snap, tables, outOfTime)
 	}
+	// The select controls' option lists and the results for their other
+	// values are the most queries, so they run after everything else.
+	s.snapshotPicks(ctx, snap, s.snapshotOptions(ctx, snap, boards, outOfTime), outOfTime)
 	return snap
 }
 
@@ -203,12 +257,13 @@ func (s *Service) snapshotSamples(ctx context.Context, snap *DrillSnapshot, tabl
 
 // snapshotDashboards adds each dashboard dataset's result to snap. The
 // datasets of headline widgets (ADR-045) go first, across all dashboards,
-// so a snapshot that runs out of time leaves out the others.
-func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, now time.Time, outOfTime func(string) bool) {
+// so a snapshot that runs out of time leaves out the others. It
+// returns the dashboards with their defaults, for snapshotOptions.
+func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, now time.Time, outOfTime func(string) bool) []pickBoard {
 	list, err := s.ListDashboards(ctx)
 	if err != nil {
 		snap.Notes = append(snap.Notes, "dashboards not published: "+err.Error())
-		return
+		return nil
 	}
 	type job struct {
 		slug   string
@@ -217,6 +272,7 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 		params map[string]string
 	}
 	var first, rest []job
+	var boards []pickBoard
 	for _, sum := range list {
 		d, err := s.GetDashboard(ctx, sum.Slug)
 		if err != nil {
@@ -224,6 +280,7 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 		}
 		params := map[string]string{}
 		resolveControlDefaults(d.Controls, d.Datasets, params, now)
+		boards = append(boards, pickBoard{slug: sum.Slug, d: d, params: params})
 		headline := map[string]bool{}
 		for _, w := range d.Widgets {
 			if w.Headline {
@@ -242,7 +299,7 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 	for _, j := range append(first, rest...) {
 		ds := j.ds
 		if outOfTime(fmt.Sprintf("dashboard %s dataset %s", j.slug, ds.Name)) {
-			return
+			return nil
 		}
 		expanded, err := expandPlaceholders(ds.SQL, j.params)
 		if err != nil {
@@ -271,7 +328,174 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 		if snap.Widgets == nil {
 			snap.Widgets = map[string]*observability.QueryResult{}
 		}
-		snap.Widgets[DashboardWidgetKey(ds.Dir, ds.SQL)] = res
+		key := DashboardWidgetKey(ds.Dir, ds.SQL)
+		picks := SelectPicks(ds.SQL, j.params)
+		if prev, ok := snap.WidgetPicks[key]; ok && !maps.Equal(prev, picks) {
+			// Another dashboard has the same dataset with another default.
+			snap.addPick(DashboardPickKey(ds.Dir, ds.SQL, picks), res)
+			continue
+		}
+		snap.Widgets[key] = res
+		if len(picks) > 0 {
+			if snap.WidgetPicks == nil {
+				snap.WidgetPicks = map[string]map[string]string{}
+			}
+			snap.WidgetPicks[key] = picks
+		}
+	}
+	return boards
+}
+
+// pickBoard is a dashboard with its controls' defaults.
+type pickBoard struct {
+	slug   string
+	d      Dashboard
+	params map[string]string
+}
+
+// pickJob is one dataset to run with one select value picked.
+type pickJob struct {
+	slug   string
+	ds     DashboardDataset
+	params map[string]string
+}
+
+// DrillPickValues is how many values of one select control get their results
+// published; the picker still lists every value.
+const DrillPickValues = 50
+
+func (d *DrillSnapshot) addPick(key string, res *observability.QueryResult) {
+	if d.Picks == nil {
+		d.Picks = map[string]*observability.QueryResult{}
+	}
+	d.Picks[key] = res
+}
+
+// snapshotOptions stores the option list of each select control and returns
+// the dataset runs its values need.
+func (s *Service) snapshotOptions(ctx context.Context, snap *DrillSnapshot, boards []pickBoard, outOfTime func(string) bool) []pickJob {
+	var jobs []pickJob
+	for _, b := range boards {
+		values := map[string][]string{}
+		base := maps.Clone(b.params)
+		for _, c := range b.d.Controls {
+			if c.Type != "select" {
+				continue
+			}
+			what := fmt.Sprintf("dashboard %s control %s", b.slug, c.Name)
+			list := c.Options
+			if strings.TrimSpace(c.SQL) != "" {
+				if outOfTime(what) {
+					return jobs
+				}
+				if fromSQL, err := s.snapshotOptionList(ctx, snap, c); err != nil {
+					snap.Notes = append(snap.Notes, what+": "+err.Error())
+				} else if len(fromSQL) > 0 {
+					list = fromSQL
+				}
+			}
+			seen := map[string]bool{"": true}
+			for _, v := range list {
+				if seen[v] {
+					continue
+				}
+				if len(seen) > DrillPickValues {
+					snap.Notes = append(snap.Notes, fmt.Sprintf("%s: only the first %d values have their results published", what, DrillPickValues))
+					break
+				}
+				seen[v] = true
+				values[c.Name] = append(values[c.Name], v)
+			}
+			// A control with no default stands at its first value while
+			// another one is varied.
+			if _, ok := base[c.Name]; !ok && len(values[c.Name]) > 0 {
+				base[c.Name] = values[c.Name][0]
+			}
+		}
+		for _, c := range b.d.Controls {
+			for _, v := range values[c.Name] {
+				params := maps.Clone(base)
+				params[c.Name] = v
+				for _, ds := range b.d.Datasets {
+					isSegments := b.d.Segments != nil && b.d.Segments.Dataset == ds.Name
+					if !isSegments && readsControl(ds.SQL, c.Name, params) {
+						jobs = append(jobs, pickJob{slug: b.slug, ds: ds, params: params})
+					}
+				}
+			}
+		}
+	}
+	return jobs
+}
+
+// snapshotOptionList runs a control's option query as the picker asks for
+// it (no params), stores the result and returns its first column.
+func (s *Service) snapshotOptionList(ctx context.Context, snap *DrillSnapshot, c DashboardControl) ([]string, error) {
+	sql, err := expandPlaceholders(c.SQL, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.Query(ctx, sql, QueryOptions{Dir: c.Dir, MaxRows: DrillWidgetRows})
+	if err != nil {
+		return nil, err
+	}
+	if snap.Options == nil {
+		snap.Options = map[string]*observability.QueryResult{}
+	}
+	snap.Options[DashboardWidgetKey(c.Dir, c.SQL)] = res
+	var out []string
+	for _, row := range res.Rows {
+		if len(row) > 0 {
+			out = append(out, row[0])
+		}
+	}
+	return out, nil
+}
+
+// readsControl says if sql reads the control and params sets every
+// placeholder of it. One that is not set was noted with the default's run.
+func readsControl(sql, control string, params map[string]string) bool {
+	reads := false
+	for _, m := range dashboardsql.PlaceholderRE.FindAllStringSubmatch(sql, -1) {
+		if _, ok := params[m[1]]; !ok {
+			return false
+		}
+		reads = reads || m[1] == control
+	}
+	return reads
+}
+
+// snapshotPicks runs jobs, skipping the results snap already holds. A value
+// that fails or runs out of time is left out with a note.
+func (s *Service) snapshotPicks(ctx context.Context, snap *DrillSnapshot, jobs []pickJob, outOfTime func(string) bool) {
+	for _, j := range jobs {
+		if snap.StoredResult(j.ds.Dir, j.ds.SQL, j.params) != nil {
+			continue
+		}
+		picks := SelectPicks(j.ds.SQL, j.params)
+		what := fmt.Sprintf("dashboard %s dataset %s for %v", j.slug, j.ds.Name, picks)
+		if outOfTime(what + " and the picks after it") {
+			return
+		}
+		sql, err := expandPlaceholders(j.ds.SQL, j.params)
+		var res *observability.QueryResult
+		if err == nil {
+			res, err = s.Query(ctx, sql, QueryOptions{Dir: j.ds.Dir, MaxRows: DrillWidgetRows})
+		}
+		if err != nil {
+			snap.Notes = append(snap.Notes, what+": "+err.Error())
+			continue
+		}
+		key := DashboardWidgetKey(j.ds.Dir, j.ds.SQL)
+		if _, known := snap.WidgetPicks[key]; !known {
+			// The default gave no result (none declared, or it failed): mark
+			// the dataset as one whose picks are stored.
+			if snap.WidgetPicks == nil {
+				snap.WidgetPicks = map[string]map[string]string{}
+			}
+			snap.WidgetPicks[key] = map[string]string{}
+		}
+		snap.addPick(DashboardPickKey(j.ds.Dir, j.ds.SQL, picks), res)
 	}
 }
 

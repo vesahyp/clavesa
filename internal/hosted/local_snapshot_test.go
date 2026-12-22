@@ -82,6 +82,38 @@ func TestLocalSnapshotRoutes(t *testing.T) {
 	}
 }
 
+// A dashboard query answers for the select value it names: the option list
+// and each published value, 403 for a value the Mac did not publish.
+func TestLocalSnapshotPicks(t *testing.T) {
+	const sql, opts = "SELECT n FROM f WHERE site = {{site}}", "SELECT DISTINCT site FROM f"
+	res := func(v string) *observability.QueryResult {
+		return &observability.QueryResult{Columns: []observability.SampleTableColumn{{Name: "v"}}, Rows: [][]string{{v}}}
+	}
+	key := service.DashboardWidgetKey("d", sql)
+	h := snapshotRoutes(Entry{}, &service.DrillSnapshot{
+		Widgets:     map[string]*observability.QueryResult{key: res("for-a")},
+		Options:     map[string]*observability.QueryResult{service.DashboardWidgetKey("d", opts): res("options")},
+		WidgetPicks: map[string]map[string]string{key: {"site": "a"}},
+		Picks:       map[string]*observability.QueryResult{service.DashboardPickKey("d", sql, map[string]string{"site": "b"}): res("for-b")},
+	}, http.NotFoundHandler())
+	for _, c := range []struct {
+		body string
+		code int
+		want string
+	}{
+		{`{"dir":"d","sql":"` + opts + `"}`, 200, "options"},
+		{`{"dir":"d","sql":"` + sql + `","params":{"site":"a","r.start":"2026-12-01"}}`, 200, "for-a"},
+		{`{"dir":"d","sql":"` + sql + `","params":{"site":"b"}}`, 200, "for-b"},
+		{`{"dir":"d","sql":"` + sql + `","params":{"site":"c"}}`, 403, "not published from the Mac"},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/dashboards/query", strings.NewReader(c.body)))
+		if w.Code != c.code || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s: %d %s, want %d %s", c.body, w.Code, w.Body, c.code, c.want)
+		}
+	}
+}
+
 // A local workspace whose snapshot holds no widget result lists no
 // dashboards, and a link to one (its spec or a widget query) answers 403
 // with the notice, so no widget fails.

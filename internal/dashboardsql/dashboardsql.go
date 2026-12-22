@@ -18,8 +18,11 @@ var PlaceholderRE = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_.\-]*)\s*\}\
 // SafeParamValueRE restricts substituted values to a safe character
 // class. Quotes and semicolons are rejected so a value can never close
 // the surrounding string literal or chain a statement. ISO timestamps,
-// identifiers, hyphens, and slashes cover the real cases.
-var SafeParamValueRE = regexp.MustCompile(`^[A-Za-z0-9 _.:+\-T/]*$`)
+// identifiers, hyphens, and slashes cover most cases; letters and digits
+// of any script and the middle dot cover labels a select control lists
+// from data ("Jyväskylä", "shop · app"). `$` and braces stay out too:
+// Spark substitutes `${...}` before it parses the SQL.
+var SafeParamValueRE = regexp.MustCompile(`^[\p{L}\p{M}\p{N} _.:+\-/·]*$`)
 
 // ExpandPlaceholders substitutes `{{name}}` tokens in sql with quoted
 // values from params. Missing keys are an error — a typo in a dataset's
@@ -40,10 +43,10 @@ func ExpandPlaceholders(sql string, params map[string]string) (string, error) {
 			return match
 		}
 		if !SafeParamValueRE.MatchString(val) {
-			firstErr = fmt.Errorf("param %q value %q contains characters outside [A-Za-z0-9 _.:+\\-T/]", name, val)
+			firstErr = fmt.Errorf("param %q value %q contains characters other than letters, digits, space and _ . : + - / ·", name, val)
 			return match
 		}
-		// Single-quote the literal. The charset already excludes ' and \
+		// Single-quote the literal. The charset excludes ' and \
 		// so no escaping is needed and both Spark and Athena read the
 		// result identically.
 		return "'" + val + "'"

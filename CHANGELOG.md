@@ -12,6 +12,13 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.35.2] — 2026-12-22
+
+### Fixed
+
+- A dashboard's `select` filter works in the hosted UI of a local-warehouse workspace (ADR-036). `workspace summary --publish` and the publish after a local run now carry each filter's option list and every dataset's result per option value (the first 50 values, one filter varied at a time). Before, the option query answered 403, so the picker listed the default only, and a link with another value showed the default's numbers. A selection that is not published now says so. An own copy of the hosted UI needs `make hosted-plan`, `make hosted-apply` and `make hosted-deploy-spa`; until then its pickers stay as they were.
+- A dashboard filter value may hold letters and digits of any script and a middle dot (`shop · app`, `Jyväskylä`), in every UI and with `--param`. Before, picking one answered 400. Quotes, backslashes, semicolons, `$` and braces are still refused.
+
 ## [v2.35.1] — 2026-12-21
 
 ### Fixed

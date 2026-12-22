@@ -49,7 +49,8 @@ catalog and dashboards on the phone, the Mac must publish them.
    silently.
 5. **Freshness.** Pages show "as of <time>" for snapshot data. A
    dashboard with controls shows the default selection only: whatever
-   the controls say, the stored result is the defaults' one.
+   the controls say, the stored result is the defaults' one. (Changed
+   for `select` controls on 2026-12-22, below.)
 
 ## Consequences
 
@@ -104,3 +105,26 @@ and at 60 s its snapshot left two headline datasets out on every publish
 run first, across all dashboards, so a snapshot that still runs out
 leaves out the others. The nightly run takes up to 2 minutes longer per
 such workspace.
+
+## Update 2026-12-22 (select controls)
+
+A `select` control works on a hosted local workspace. Until now its option
+query was 403, so the picker listed the default only, and any other value
+(a shared link, for example) showed the default's numbers under its own
+name.
+
+1. The snapshot carries the option list of each `select` control, and for
+   each dataset that reads the control one result per value (the first 50
+   values of a control, 1000 rows each). One control is varied at a time,
+   the others at their default: all combinations would multiply.
+2. The hosted API compares the picked values with the ones a result was
+   computed with. A selection with no published result is 403 with a
+   notice, never the default's numbers. A time range still shows the
+   default period.
+3. These queries, option lists included, run last, inside the same
+   180 s, and at the 2 MB cap
+   their results are dropped before any other part of the snapshot, so
+   they never cost a widget, an event extract or a sample.
+4. The option lists have their own field (`options`), apart from
+   `widgets`: a hosted server older than this answers any query it finds
+   in `widgets` and ignores the picked value, so it must not find them.

@@ -14,8 +14,9 @@ import (
 //
 //   - GET /workspace/tables: the catalog listing as the Mac gave it;
 //   - POST /dashboards/query: the stored result of that dataset (its dir
-//     and SQL as the spec stores them), with the control defaults of the
-//     publish. Nothing runs: a dataset with no stored result is 403.
+//     and SQL as the spec stores them) for the picked select values, or
+//     the option list of a select control; a time range is the publish's
+//     default. Nothing runs: a query with no stored result is 403.
 //
 // Everything else goes to next.
 //
@@ -54,18 +55,24 @@ func snapshotRoutes(e Entry, snap *service.DrillSnapshot, next http.Handler) htt
 			return
 		case r.URL.Path == "/dashboards/query" && r.Method == http.MethodPost:
 			var req struct {
-				Dir string `json:"dir"`
-				SQL string `json:"sql"`
+				Dir    string            `json:"dir"`
+				SQL    string            `json:"sql"`
+				Params map[string]string `json:"params"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 				httputil.WriteError(w, http.StatusBadRequest, "invalid JSON body")
 				return
 			}
 			if snap != nil {
-				if res, ok := snap.Widgets[service.DashboardWidgetKey(req.Dir, req.SQL)]; ok && res != nil {
+				if res := snap.StoredResult(req.Dir, req.SQL, req.Params); res != nil {
 					httputil.WriteJSON(w, http.StatusOK, res)
 					return
 				}
+			}
+			if snap != nil && snap.WidgetPicks[service.DashboardWidgetKey(req.Dir, req.SQL)] != nil {
+				httputil.WriteError(w, http.StatusForbidden,
+					"the result for this selection is not published from the Mac; it opens in the local clavesa UI")
+				return
 			}
 			httputil.WriteError(w, http.StatusForbidden,
 				"this local workspace's hosted dashboards show only the widget results the Mac published (ADR-036)")

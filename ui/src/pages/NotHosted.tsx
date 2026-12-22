@@ -65,7 +65,7 @@ export function OnTheMac({
           data-testid="snapshot-as-of"
         >
           As of {formatSnapshotAt(snapshotAt)}, from the Mac's last run.
-          {pathname.includes("/dashboards") && " Dashboards show their default selection."}
+          {pathname.includes("/dashboards") && " Time ranges show their default period."}
         </p>
         {children}
       </>
