@@ -801,6 +801,9 @@ workspace's drill-down and snapshot) is written to the file instead, and
 nothing is uploaded: make hosted-local serves such files the way the
 hosted UI does.
 
+Both exit non-zero when a part of the snapshot could not be read or ran out
+of time, and name it on stderr; the parts that finished are written.
+
   clavesa workspace summary
   clavesa workspace summary --json
   clavesa workspace summary --publish
@@ -820,8 +823,10 @@ hosted UI does.
 			if err != nil {
 				return err
 			}
+			var incomplete error
 			if outFile != "" {
-				body, err := svc.PublishBody(ctx, sum)
+				body, missing, err := svc.PublishBody(ctx, sum)
+				incomplete = tuiservice.IncompletePublish(missing)
 				if err != nil {
 					return err
 				}
@@ -835,21 +840,28 @@ hosted UI does.
 				if pub, err = svc.PublishSummary(ctx, sum); err != nil {
 					return err
 				}
+				if err := pub.Err(); err != nil {
+					incomplete = err
+				}
 			}
 			if jsonOut {
+				var doc any = sum
 				if pub != nil {
-					return printJSON(os.Stdout, struct {
+					doc = struct {
 						*tuiservice.WorkspaceSummary
 						Published *tuiservice.PublishResult `json:"published"`
-					}{sum, pub})
+					}{sum, pub}
 				}
-				return printJSON(os.Stdout, sum)
+				if err := printJSON(os.Stdout, doc); err != nil {
+					return err
+				}
+				return incomplete
 			}
 			printWorkspaceSummary(os.Stdout, sum)
 			if pub != nil {
 				fmt.Printf("Published: %s\n", pub.URI)
 			}
-			return nil
+			return incomplete
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "output as JSON")

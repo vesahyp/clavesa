@@ -139,9 +139,10 @@ and nothing to deploy. Its Mac pushes the summary instead:
 3. From then on every local `clavesa pipeline run` in that workspace,
    failed or not, ends by publishing the summary through the publisher
    role, with the Mac's own AWS identity (the profile the workspace
-   uses; no new key). Best effort: a failed publish prints one line on
-   stderr (`Hosted: summary not published ...`) and never changes the
-   run's exit code or its output. `--no-publish` or
+   uses; no new key). When the publish fails (`hosted: summary not
+   published ...` on stderr) or is incomplete, the command exits
+   non-zero and says what is missing; the pipeline's tables, its run
+   record and stdout stay as they were. `--no-publish` or
    `CLAVESA_NO_PUBLISH=1` turns it off for a run. `clavesa workspace
    summary --publish` publishes by hand.
 4. Check it: `make hosted-ws-check WS=<name>` opens the workspace on the

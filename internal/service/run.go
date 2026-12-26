@@ -315,6 +315,9 @@ func (s *Service) prepareRunWith(dir, trigger string, start, entry time.Time) (*
 	if err := s.validateKinesisNodes(&g); err != nil {
 		return nil, err
 	}
+	if err := s.validatePositionAliases(&g); err != nil {
+		return nil, err
+	}
 
 	// Per-pipeline run lock (ADR-024, GH #48). Acquired before any of the
 	// expensive setup below so a second dispatcher — another process, the

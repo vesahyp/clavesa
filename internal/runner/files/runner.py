@@ -5848,6 +5848,11 @@ def _start_connect_plugin() -> None:
             "spark.connect.session.manager.defaultSessionTimeout",
             os.environ.get("CLAVESA_CONNECT_SESSION_TIMEOUT", "7d"),
         )
+        # Delta rebuilds a table's file list in 50 tasks by default, on every
+        # query of a table it has not cached. A local table has a few files:
+        # with 4, the 127 queries of a hosted publish took 80 s instead of
+        # 135 s, on a loaded Mac (2026-12-26).
+        .config("spark.databricks.delta.snapshotPartitions", "4")
     )
     for k, v in clavesa_spark_conf().items():
         builder = builder.config(k, v)
@@ -6273,9 +6278,8 @@ def run_query_server() -> None:
 
     # ThreadingHTTPServer so a /repl/<id>/cancel request can land while a
     # /repl/<id>/cell is still mid-execution on a separate thread (Slice 1).
-    # The /query path remains effectively single-threaded by virtue of the
-    # Spark Connect catalog session being one logical client; concurrent
-    # /query calls just serialize at the Connect layer.
+    # Concurrent /query calls share the one Connect session and run at the
+    # same time: the hosted publish sends four at once.
     watchdog.start()
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 

@@ -64,6 +64,10 @@ Never add rows of different grains together: a sum over the whole table counts e
 
 Columns: `date` (DATE), `grain`, `query`, `page`, `country` (ISO 3166-1 alpha-3, lowercase, as Google sends it), `device`, `clicks`, `impressions`, `ctr`, `position`, `search_type` (`web` by default).
 
+## Several properties in one pipeline
+
+Give each property its own alias (`--as gsc_shop`, `--as gsc_blog`, and that name in the SQL). The last imported day is kept per alias in a pipeline, so two properties under one alias would share it and the second would skip its history. `source attach`, `orchestration sync` and `pipeline run` refuse that setup and name the two inputs.
+
 ## One domain property, several sites
 
 A domain property (`sc-domain:example.com`) holds every host under the domain, with the full history since you verified the domain. A property per host (`https://shop.example.com/`) starts only on the day you add it. To give each site its own search data with the longer history, read the domain property in each site's workspace and keep the rows of that site's host in SQL:

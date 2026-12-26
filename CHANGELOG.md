@@ -12,6 +12,20 @@ annotated tag pushed to origin, and green tests + `terraform validate`. See
 
 ## [Unreleased]
 
+## [v2.36.0] — 2026-12-26
+
+### Changed
+
+- `clavesa pipeline run` exits non-zero when the publish to the hosted UI at its end fails or is incomplete (a query failed, or time ran out), and names what is missing. The parts that finished are still published, and the run's own record and `--json` output keep the pipeline's result. `clavesa workspace summary --publish` and `--out` do the same, with the list in `published.incomplete`. Before, such a run printed one line or nothing and exited 0. What the 2 MB cap or the 50-value limit leaves out is still only a note.
+- The hosted publish takes about half the time: it sends four queries at once, and the local query worker rebuilds a table's file list in 4 Spark tasks, not 50. A workspace with 127 queries went from 166 s to 80 s on a loaded Mac. Every query on a local warehouse gains from the second part.
+- The time limit of the publish grows with its work: 180 s plus 10 s per query, not 180 s for all.
+- On a phone, a heatmap's row labels stand above their cells, so each cell is at least 24 by 28 px; a heatmap with more columns than fit (24 hours) scrolls inside its card. A tap marks the cell with a white frame and shows its column and value beside the row's label as well as under the grid. A second tap keeps it. A cell with no row says "none", not 0.
+
+### Fixed
+
+- Two Search Console inputs with the same alias in one pipeline are refused by `source attach`, `pipeline orchestration sync` and `pipeline run`, with both inputs named. They shared one last imported day, so the second skipped its history without an error. The same holds for two S3 sources with partitions, for one of each, and for one such source read by two transforms under one alias. If a pipeline of yours has that setup, first run `clavesa source detach <pipeline> --to <transform> --as <alias>` for one of the inputs, then `source attach` it with another `--as`, and use that name in its code. The input then starts again from the source's `--start-from`, so with an `append` output the rows of an S3 source that are already loaded come in a second time: empty the output first, or set `--start-from` to the last partition that is loaded (reading starts after it). Search Console days are replaced, not added. When both inputs are the same S3 source, let the second transform read the first one's output instead (`node connect`): in the cloud each new file reaches only one transform, also under two aliases.
+- A dashboard filter with a long list can be used on a small screen: the open list stays inside the screen and scrolls. Before, the last options could lie below the screen edge, out of reach.
+
 ## [v2.35.2] — 2026-12-22
 
 ### Fixed

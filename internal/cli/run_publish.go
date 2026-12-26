@@ -39,26 +39,35 @@ func publishOff(flag bool) bool {
 	return true
 }
 
-// publishAfterLocalRun runs the run-end publish and reports it in one
-// stderr line. It never returns an error: the run's own result is what
-// the command exits with, and stdout (the --json document) is untouched.
-func publishAfterLocalRun(cmd *cobra.Command, ws string, noPublish bool) {
-	reportRunEndPublish(cmd, ws, noPublish, os.Stderr)
-}
-
-func reportRunEndPublish(cmd *cobra.Command, ws string, noPublish bool, stderr io.Writer) {
+// publishAfterLocalRun runs the run-end publish and returns what the
+// command ends with: the run's own error (the publish's is then printed),
+// else an error for a publish that failed or is incomplete, so a nightly job
+// sees it. Stdout (the --json document) is untouched.
+func publishAfterLocalRun(cmd *cobra.Command, ws string, noPublish bool, runErr error, stderr io.Writer) error {
 	if publishOff(noPublish) {
-		return
+		return runErr
 	}
 	ctx := context.Background()
 	if cmd != nil && cmd.Context() != nil {
 		ctx = cmd.Context()
 	}
 	res, err := runEndPublish(ctx, cmd, ws)
-	switch {
-	case err != nil:
-		fmt.Fprintf(stderr, "Hosted: summary not published (the run result is unchanged): %s\n", oneLine(err.Error()))
-	case res != nil:
+	if err != nil {
+		err = fmt.Errorf("hosted: summary not published: %s", oneLine(err.Error()))
+	} else if res != nil {
 		fmt.Fprintf(stderr, "Hosted: published summary to %s\n", res.URI)
+		if err = res.Err(); err != nil {
+			err = fmt.Errorf("hosted: %w", err)
+		}
 	}
+	if runErr != nil {
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+		return runErr
+	}
+	if err != nil {
+		return fmt.Errorf("the pipeline's tables are written, but the publish failed: %w", err)
+	}
+	return nil
 }

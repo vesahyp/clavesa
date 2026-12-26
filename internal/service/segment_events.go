@@ -583,14 +583,21 @@ func sourceSlug(table, domain string) string {
 // BuildEventExtracts reads every Ready table of this workspace with its
 // fixed SQL and applies the extract rules. Runs on the Mac only.
 func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []string, error) {
+	out, notes, failed, err := s.buildEventExtracts(ctx)
+	return out, append(notes, failed...), err
+}
+
+// buildEventExtracts is BuildEventExtracts with the sources that failed or
+// ran out of time apart from the other notes.
+func (s *Service) buildEventExtracts(ctx context.Context) (out []EventExtract, notes, failed []string, err error) {
 	// The extract SQL and the segment key belong to the Mac (ADR-038
 	// slice 1); a Lambda never builds an extract, whatever its wiring.
 	if s.catalogSnapshotFn == nil || os.Getenv("AWS_LAMBDA_FUNCTION_NAME") != "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	m, err := workspace.Load(s.workspace)
 	if err != nil || m == nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Opt-in, like the snapshot itself (ADR-036): only a workspace with a
 	// "segments" key in clavesa.json has event sources. A hosted UI from
@@ -600,16 +607,14 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 		// "the Mac builds this data on its next run": say why it did not
 		// (omatienoo-traffic, 2026-12-08).
 		if maps, _ := s.buildMappings(ctx); len(maps) > 0 {
-			return nil, []string{fmt.Sprintf(`segments: %d mapped table(s) not built: clavesa.json has no "segments" block (add "segments": {} to turn segments on)`, len(maps))}, nil
+			return nil, []string{fmt.Sprintf(`segments: %d mapped table(s) not built: clavesa.json has no "segments" block (add "segments": {} to turn segments on)`, len(maps))}, nil, nil
 		}
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	_, refs, err := s.catalogSnapshotFn(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var notes []string
-	var out []EventExtract
 	var key []byte
 	for _, t := range refs {
 		if readyExtractSQL(t.Database, t.Table, false) == "" {
@@ -617,7 +622,7 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 		}
 		if key == nil {
 			if key, err = segmentKey(m.Name); err != nil {
-				return nil, nil, fmt.Errorf("the segment key: %w", err)
+				return nil, nil, nil, fmt.Errorf("the segment key: %w", err)
 			}
 		}
 		sql := readyExtractSQL(t.Database, t.Table, true)
@@ -630,7 +635,7 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 			res, err = s.Query(ctx, readyExtractSQL(t.Database, t.Table, false), QueryOptions{Dir: t.Dir, MaxRows: EventExtractRows})
 		}
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("segments: %s.%s: %v", t.Database, t.Table, err))
+			failed = append(failed, fmt.Sprintf("segments: %s.%s: %v", t.Database, t.Table, err))
 			continue
 		}
 		out = append(out, splitBySite(key, t.Database+"."+t.Table, t.Table, res.Rows, res.Truncated)...)
@@ -643,7 +648,7 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 	if len(maps) > 0 {
 		cat, err := s.segmentCatalog(ctx)
 		if err != nil {
-			notes = append(notes, "segments: the mapped tables: "+err.Error())
+			failed = append(failed, "segments: the mapped tables: "+err.Error())
 		}
 		byFQ := map[string]catalogEntry{}
 		for _, t := range cat {
@@ -661,7 +666,7 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 				for _, x := range maps[i:] {
 					left = append(left, x.Table)
 				}
-				notes = append(notes, "segments: mapped tables left out, out of time: "+strings.Join(left, ", "))
+				failed = append(failed, "segments: mapped tables left out, out of time: "+strings.Join(left, ", "))
 				break
 			}
 			t, ok := byFQ[mp.Table]
@@ -689,12 +694,12 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 			}
 			if key == nil {
 				if key, err = segmentKey(m.Name); err != nil {
-					return nil, nil, fmt.Errorf("the segment key: %w", err)
+					return nil, nil, nil, fmt.Errorf("the segment key: %w", err)
 				}
 			}
 			res, err := s.Query(ctx, sql, QueryOptions{Dir: dirOf[mp.Table], MaxRows: EventExtractRows})
 			if err != nil {
-				notes = append(notes, fmt.Sprintf("segments: %s: %v", mp.Table, err))
+				failed = append(failed, fmt.Sprintf("segments: %s: %v", mp.Table, err))
 				continue
 			}
 			x := EventExtract{Key: mappedSourceKey(t.Name), Title: t.Name, Table: mp.Table, Truncated: res.Truncated, NoSession: mp.Roles.Session == ""}
@@ -704,7 +709,10 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 				}
 			}
 			if mp.Users != nil {
-				users, cols, fields, note := s.buildUsers(ctx, key, *mp.Users, cat, dirOf[mp.Users.Table])
+				users, cols, fields, note, err := s.buildUsers(ctx, key, *mp.Users, cat, dirOf[mp.Users.Table])
+				if err != nil {
+					failed = append(failed, err.Error())
+				}
 				if note != "" {
 					notes = append(notes, note)
 				}
@@ -713,25 +721,25 @@ func (s *Service) BuildEventExtracts(ctx context.Context) ([]EventExtract, []str
 			out = append(out, x)
 		}
 	}
-	return out, notes, nil
+	return out, notes, failed, nil
 }
 
 // buildUsers reads a mapping's user store (ADR-041): every user id keyed
 // with the extract's key, beside its plan, and the store's other columns
 // for the member list (ADR-042). A store that cannot be read leaves the
-// source without users and says why.
-func (s *Service) buildUsers(ctx context.Context, key []byte, u SegmentUsers, cat []catalogEntry, dir string) ([][2]string, []string, [][]string, string) {
+// source without users and says why; the error is a read that failed.
+func (s *Service) buildUsers(ctx context.Context, key []byte, u SegmentUsers, cat []catalogEntry, dir string) ([][2]string, []string, [][]string, string, error) {
 	if err := s.validateUsers(&u, cat); err != nil {
-		return nil, nil, nil, "segments: " + err.Error()
+		return nil, nil, nil, "segments: " + err.Error(), nil
 	}
 	cols := userFieldColumns(u, cat)
 	sql := usersExtractSQL(u, cols...)
 	if sql == "" {
-		return nil, nil, nil, "segments: users: " + u.Table + " cannot be read"
+		return nil, nil, nil, "segments: users: " + u.Table + " cannot be read", nil
 	}
 	res, err := s.Query(ctx, sql, QueryOptions{Dir: dir, MaxRows: EventExtractRows})
 	if err != nil {
-		return nil, nil, nil, fmt.Sprintf("segments: users %s: %v", u.Table, err)
+		return nil, nil, nil, "", fmt.Errorf("segments: users %s: %w", u.Table, err)
 	}
 	users, fields := usersFromRows(key, res.Rows, len(cols))
 	if len(cols) == 0 {
@@ -741,7 +749,7 @@ func (s *Service) buildUsers(ctx context.Context, key []byte, u SegmentUsers, ca
 	if res.Truncated {
 		note = fmt.Sprintf("segments: users %s: more than %d users, the rest left out", u.Table, EventExtractRows)
 	}
-	return users, cols, fields, note
+	return users, cols, fields, note, nil
 }
 
 // usersFromRows keys the user store's rows ([user id, plan, fields...]):

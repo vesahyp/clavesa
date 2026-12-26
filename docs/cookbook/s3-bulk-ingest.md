@@ -84,6 +84,10 @@ The UI equivalent: register the source from `/sources` â†’ expand **Advanced** â
 
 Now a deployed run reads only the new files, drained from the bucket's notification queue (the same mechanism the [event-driven recipe](s3-trigger.md) uses); the partition keys give the output table its partition columns. Local runs fall back to listing new partitions by watermark. Pair this with the cron trigger pattern, or move on to the fully event-driven pattern in [s3-trigger](s3-trigger.md).
 
+Give each partitioned source its own alias in a pipeline. How far an input has been read is kept per alias, so two inputs under one alias would share it and one of them would skip data. `source attach`, `orchestration sync` and `pipeline run` refuse that setup and name the two inputs.
+
+Attach a partitioned source to one transform only, and let the others read that transform's output table (`clavesa node connect`). In the cloud a source has one queue, and each new file in it reaches only one transform, also under two aliases. Local runs have no queue; there two transforms can read one source under two aliases.
+
 **Note:** partitioned reads require `format=parquet` today. The runner's incremental path hardcodes `spark.read.parquet`; CSV/JSON partitioned reads land when the runner grows a format-dispatched branch.
 
 ## Troubleshooting

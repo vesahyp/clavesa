@@ -109,6 +109,9 @@ func (s *Service) syncOrchestration(dir, schedule string, forDeploy bool) error 
 	if err := s.validateKinesisNodes(&g); err != nil {
 		return fmt.Errorf("orchestration: %w", err)
 	}
+	if err := s.validatePositionAliases(&g); err != nil {
+		return fmt.Errorf("orchestration: %w", err)
+	}
 	transformIDs := make([]string, 0, len(topoOrder))
 	for _, id := range topoOrder {
 		if nodeByID[id].Type == "transform" && nodeEnabled(nodeByID[id]) {

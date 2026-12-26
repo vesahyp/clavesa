@@ -428,73 +428,110 @@ function SparklineBody({ widget, data }: WidgetBodyProps) {
 // ---------------------------------------------------------------------------
 // heatmap — value_field per (x_field, y_field) cell: columns from x, rows
 // from y, in the order the rows bring them (whole numbers fill their
-// range). One hue, stronger for a larger value; a tap or hover names the
-// cell under the grid.
+// range). One hue, stronger for a larger value; a tap or hover marks the
+// cell and names it under the grid.
+//
+// On a phone a row's label stands above its cells, so they get the whole
+// width: at least 24 by 28 px each, and the grid scrolls inside its card
+// when the columns need more. The value of the chosen cell also stands
+// beside its row's label, in view next to the finger.
 // ---------------------------------------------------------------------------
 
+// The chosen cell: a white frame with a dark line inside it, so it shows on
+// the lightest and the strongest fill.
+const HEAT_CHOSEN = `inset 0 0 0 2px #fff, inset 0 0 0 3px ${SURFACE}`;
+
 function HeatmapBody({ widget, data }: WidgetBodyProps) {
-  const [picked, setPicked] = useState<[number, number] | null>(null);
+  const narrow = useIsNarrow();
+  // By name, so new rows under the same widget never point at another cell.
+  const [picked, setPicked] = useState<{ x: string; y: string } | null>(null);
   const xIdx = pickColumn(data, widget.x_field, 0);
   const yIdx = pickColumn(data, widget.y_field, 1);
   const vIdx = pickColumn(data, widget.value_field, 2);
   if (xIdx < 0 || yIdx < 0 || vIdx < 0) return <NoFieldsHint />;
   const g = heatGrid(data.rows, xIdx, yIdx, vIdx);
   const color = SERIES_PALETTE[0];
-  const every = labelEvery(g.xs.length, 8);
-  const valueName = data.columns[vIdx]?.name ?? "";
+  const every = labelEvery(g.xs.length, narrow ? 6 : 8);
+  const valueName = (data.columns[vIdx]?.name ?? "").replace(/_/g, " ");
   const fill = (n: number | null) =>
     n === null || n === 0 || g.max === 0
       ? undefined
       : `color-mix(in srgb, ${color} ${Math.round(18 + (82 * n) / g.max)}%, transparent)`;
-  const caption = picked
-    ? `${g.ys[picked[0]]} · ${g.xs[picked[1]]}: ${formatNumber(g.cells[picked[0]][picked[1]] ?? 0)} ${valueName.replace(/_/g, " ")}`
-    : `Highest ${formatNumber(g.max)} ${valueName.replace(/_/g, " ")}. Tap a cell.`;
+  // A cell with no row is not a zero: a load time of 0 s was never measured.
+  const said = (n: number | null) => (n === null ? "none" : `${formatNumber(n)} ${valueName}`);
+  const pr = picked ? g.ys.indexOf(picked.y) : -1;
+  const pc = picked ? g.xs.indexOf(picked.x) : -1;
+  const chosen =
+    pr >= 0 && pc >= 0 ? `${g.xs[pc]}: ${said(g.cells[pr][pc])}` : null;
+  const caption = chosen
+    ? `${g.ys[pr]} · ${chosen}`
+    : `Highest ${formatNumber(g.max)} ${valueName}. Tap a cell.`;
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col gap-1.5 px-4 pb-3 pt-1 text-[10.5px] text-muted-foreground"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 pb-3 pt-1 text-[10.5px] text-muted-foreground"
       data-testid="heatmap"
       data-cells={g.xs.length * g.ys.length}
     >
       <div
-        className="grid min-h-0 flex-1 gap-[2px]"
+        className={cn("grid min-h-0 flex-1 px-4", narrow && "overflow-x-auto overflow-y-hidden")}
         style={{
-          gridTemplateColumns: `auto repeat(${g.xs.length}, minmax(0, 1fr))`,
-          gridTemplateRows: `repeat(${g.ys.length}, minmax(6px, 1fr)) auto`,
+          gridTemplateColumns: narrow
+            ? `repeat(${g.xs.length}, minmax(24px, 1fr))`
+            : `auto repeat(${g.xs.length}, minmax(0, 1fr))`,
+          gridTemplateRows: narrow
+            ? `repeat(${g.ys.length}, auto minmax(28px, 1fr)) auto`
+            : `repeat(${g.ys.length}, minmax(8px, 1fr)) auto`,
         }}
-        onMouseLeave={() => setPicked(null)}
+        onPointerLeave={(e) => e.pointerType === "mouse" && setPicked(null)}
       >
         {g.ys.map((y, r) => (
           <Fragment key={`r${r}`}>
-            <span className="truncate pr-1.5 self-center">{y}</span>
+            {narrow ? (
+              <span className="flex min-w-0 justify-between gap-2 px-px pt-1" style={{ gridColumn: "1 / -1" }}>
+                <span className="sticky left-0 truncate">{y}</span>
+                {chosen && r === pr && (
+                  <span className="sticky right-0 flex-shrink-0 font-medium tabular-nums text-foreground">
+                    {chosen}
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span className="self-center truncate pr-1.5">{y}</span>
+            )}
             {g.xs.map((x, c) => {
               const n = g.cells[r][c];
-              const on = picked?.[0] === r && picked?.[1] === c;
+              const on = r === pr && c === pc;
+              // The gap between two cells belongs to the buttons, so a tap
+              // there still hits one. A touch picks on click only: its
+              // pointerenter would come first and the click after it.
               return (
                 <button
                   key={c}
                   type="button"
-                  aria-label={`${y} ${x}: ${n ?? 0}`}
+                  aria-label={`${y} ${x}: ${n ?? "none"}`}
+                  aria-pressed={on}
                   data-testid="heatmap-cell"
-                  className={cn(
-                    "min-h-0 rounded-[3px] bg-muted/60 outline-none",
-                    on && "ring-2 ring-foreground/70",
-                  )}
-                  style={{ background: fill(n) }}
-                  onClick={() => setPicked(on ? null : [r, c])}
-                  onMouseEnter={() => setPicked([r, c])}
-                />
+                  className="flex min-h-0 min-w-0 p-px outline-none"
+                  onClick={() => setPicked({ x, y })}
+                  onPointerEnter={(e) => e.pointerType === "mouse" && setPicked({ x, y })}
+                >
+                  <span
+                    className="flex-1 rounded-[3px] bg-muted/60"
+                    style={{ background: fill(n), boxShadow: on ? HEAT_CHOSEN : undefined }}
+                  />
+                </button>
               );
             })}
           </Fragment>
         ))}
-        <span />
+        {!narrow && <span />}
         {g.xs.map((x, c) => (
-          <span key={`x${c}`} className="overflow-visible whitespace-nowrap text-center">
+          <span key={`x${c}`} className="flex justify-center overflow-visible whitespace-nowrap">
             {c % every === 0 ? x : ""}
           </span>
         ))}
       </div>
-      <p className="tabular-nums" data-testid="heatmap-caption">
+      <p className="px-4 tabular-nums" data-testid="heatmap-caption" aria-live="polite">
         {caption}
       </p>
     </div>

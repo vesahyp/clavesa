@@ -31,6 +31,9 @@ workspace's drill-down and snapshot) is written to the file instead, and
 nothing is uploaded: make hosted-local serves such files the way the
 hosted UI does.
 
+Both exit non-zero when a part of the snapshot could not be read or ran out
+of time, and name it on stderr; the parts that finished are written.
+
   clavesa workspace summary
   clavesa workspace summary --json
   clavesa workspace summary --publish

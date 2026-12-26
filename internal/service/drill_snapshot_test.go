@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,6 +111,10 @@ func TestDrillSnapshotPublishesWidgets(t *testing.T) {
 // ADR-045: the datasets of headline widgets run first, across dashboards,
 // so a snapshot that runs out of time leaves out the others.
 func TestDrillSnapshotHeadlinesFirst(t *testing.T) {
+	// One at a time, so the recorded order is the order of the queue.
+	prev := snapshotWorkers
+	snapshotWorkers = 1
+	t.Cleanup(func() { snapshotWorkers = prev })
 	ws := snapshotWorkspace(t, `,"snapshot":true`)
 	// "zzz" sorts after "runs", so without the rule its dataset runs last.
 	spec := `{"slug":"zzz","title":"Z","datasets":[{"name":"plain","dir":"traffic","sql":"SELECT 1 AS plain_sql"},{"name":"head","dir":"traffic","sql":"SELECT 2 AS headline_sql"}],` +
@@ -250,6 +256,121 @@ func TestDrillSnapshotBudget(t *testing.T) {
 	}
 	if putCtxErr != nil || !strings.Contains(string(put.body), `"site-traffic"`) {
 		t.Errorf("upload context err %v, body %q", putCtxErr, put.body)
+	}
+}
+
+// slowProvider takes delay for each query, fails one whose SQL holds failOn,
+// and records how many ran at once.
+type slowProvider struct {
+	snapProvider
+	delay       time.Duration
+	failOn      string
+	now, most   atomic.Int32
+	interrupted atomic.Int32
+}
+
+func (p *slowProvider) Query(ctx context.Context, q observability.QueryQuery) (*observability.QueryResult, error) {
+	n := p.now.Add(1)
+	defer p.now.Add(-1)
+	for m := p.most.Load(); n > m && !p.most.CompareAndSwap(m, n); m = p.most.Load() {
+	}
+	select {
+	case <-ctx.Done():
+		p.interrupted.Add(1)
+		return nil, ctx.Err()
+	case <-time.After(p.delay):
+	}
+	if p.failOn != "" && strings.Contains(q.SQL, p.failOn) {
+		return nil, errors.New("boom")
+	}
+	return &observability.QueryResult{Columns: []observability.SampleTableColumn{{Name: "v"}}, Rows: [][]string{{q.SQL}}}, nil
+}
+
+// slowWorkspace is a workspace whose board has a dataset read by a site
+// picker of 12 values, and its provider.
+func slowWorkspace(t *testing.T, budget, perQuery, delay time.Duration) (*Service, *slowProvider) {
+	t.Helper()
+	b, q := SnapshotBudget, SnapshotQueryBudget
+	SnapshotBudget, SnapshotQueryBudget = budget, perQuery
+	t.Cleanup(func() { SnapshotBudget, SnapshotQueryBudget = b, q })
+	ws := snapshotWorkspace(t, `,"snapshot":true`)
+	spec := `{"slug":"runs","title":"R","datasets":[{"name":"n","dir":"d","sql":"SELECT n FROM f WHERE site = {{site}}"}],"widgets":[],` +
+		`"controls":[{"name":"site","type":"select","default":"s01","options":["s01","s02","s03","s04","s05","s06","s07","s08","s09","s10","s11","s12"]}]}`
+	if err := os.WriteFile(filepath.Join(ws, ".clavesa/dashboards/runs.json"), []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &slowProvider{snapProvider: snapProvider{&fakeProvider{}}, delay: delay}
+	return New(ws).WithResolver(observability.NewResolver(ws, &fakeProvider{}, p)), p
+}
+
+// The limit fits the work: 12 queries of 200 ms do not fit in the 500 ms the
+// snapshot starts with, but each query brings its own time. They run four at
+// a time, and every pick has its own value's result.
+func TestDrillSnapshotTimeGrowsWithQueries(t *testing.T) {
+	svc, p := slowWorkspace(t, 500*time.Millisecond, 5*time.Second, 200*time.Millisecond)
+	snap := svc.drillSnapshot(context.Background(), time.Now())
+	if len(snap.incomplete) != 0 || len(snap.Notes) != 0 || len(snap.Picks) != 11 {
+		t.Fatalf("%d picks, incomplete %v, notes %v", len(snap.Picks), snap.incomplete, snap.Notes)
+	}
+	if m := p.most.Load(); m < 2 || int(m) > snapshotWorkers {
+		t.Errorf("%d queries at once, want 2 to %d", m, snapshotWorkers)
+	}
+	res := snap.StoredResult("d", "SELECT n FROM f WHERE site = {{site}}", map[string]string{"site": "s07"})
+	if res == nil || !strings.Contains(res.Rows[0][0], "'s07'") {
+		t.Errorf("s07 = %+v", res)
+	}
+}
+
+// A publish that runs out of time, or whose query fails, still goes with what
+// finished and says what is missing.
+func TestPublishIncomplete(t *testing.T) {
+	put := &fakePutter{}
+	prevPut := newSummaryPutter
+	newSummaryPutter = func(context.Context, string, string, HostedWellKnown) (SummaryPutter, error) { return put, nil }
+	t.Cleanup(func() { newSummaryPutter = prevPut })
+	sum := &WorkspaceSummary{Name: "site-traffic", Kind: "local", GeneratedAt: "2026-12-26T04:00:00Z"}
+
+	t.Run("out of time", func(t *testing.T) {
+		svc, p := slowWorkspace(t, 600*time.Millisecond, 0, 250*time.Millisecond)
+		res, err := svc.PublishSummary(context.Background(), sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Err()
+		if len(res.Incomplete) != 1 || got == nil || !strings.Contains(got.Error(), "more left out: the snapshot ran out of its time") {
+			t.Errorf("incomplete = %q", res.Incomplete)
+		}
+		if p.interrupted.Load() == 0 || !strings.Contains(string(put.body), `"widgets"`) || !strings.Contains(string(put.body), "ran out of its time") {
+			t.Errorf("%d interrupted, body %s", p.interrupted.Load(), put.body)
+		}
+	})
+	t.Run("a failed query", func(t *testing.T) {
+		svc, p := slowWorkspace(t, time.Minute, 0, 0)
+		p.failOn = "'s05'"
+		res, err := svc.PublishSummary(context.Background(), sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Incomplete) != 1 || !strings.Contains(res.Incomplete[0], "s05") || !strings.Contains(res.Incomplete[0], "boom") {
+			t.Errorf("incomplete = %q", res.Incomplete)
+		}
+	})
+	t.Run("complete", func(t *testing.T) {
+		svc, _ := slowWorkspace(t, time.Minute, 0, 0)
+		if res, err := svc.PublishSummary(context.Background(), sum); err != nil || res.Err() != nil {
+			t.Errorf("%+v %v", res, err)
+		}
+	})
+}
+
+// What the 2 MB cap leaves out by design is a note, not an incomplete
+// publish.
+func TestCapIsNotIncomplete(t *testing.T) {
+	snap := &DrillSnapshot{Picks: map[string]*observability.QueryResult{"k": {Rows: [][]string{{strings.Repeat("x", 4000)}}}}}
+	sum := &WorkspaceSummary{Name: "w", Drill: &SummaryDrill{Snapshot: snap}}
+	body, err := marshalWithinCap(sum, 2000)
+	if err != nil || len(body) > 2000 || !strings.Contains(string(body), "capped") || len(snap.incomplete) != 0 {
+		t.Errorf("%d bytes, %v, incomplete %v", len(body), err, snap.incomplete)
 	}
 }
 

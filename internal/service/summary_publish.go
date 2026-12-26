@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"github.com/vesahyp/clavesa/internal/observability"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +29,29 @@ func HostedSummaryKey(name string) string { return "summaries/" + name + ".json"
 type PublishResult struct {
 	URI         string `json:"uri"`
 	GeneratedAt string `json:"generated_at"`
+	// Incomplete names what should be in the publish and is not, because a
+	// read failed or time ran out. What the 2 MB cap leaves out is not here.
+	Incomplete []string `json:"incomplete,omitempty"`
+}
+
+// Err is nil for a complete publish, else an error that says what is missing.
+func (r *PublishResult) Err() error {
+	if r == nil {
+		return nil
+	}
+	return IncompletePublish(r.Incomplete)
+}
+
+// IncompletePublish is the error for a publish without the parts in missing,
+// nil when there are none.
+func IncompletePublish(missing []string) error {
+	switch len(missing) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("the published summary is incomplete: %s", missing[0])
+	}
+	return fmt.Errorf("the published summary is incomplete, %d parts are missing:\n  %s", len(missing), strings.Join(missing, "\n  "))
 }
 
 // SummaryPutter writes the summary object. Tests swap newSummaryPutter.
@@ -97,7 +119,7 @@ func (s *Service) PublishSummary(ctx context.Context, sum *WorkspaceSummary) (*P
 	if wk.PublisherRoleARN == "" || wk.DataBucket == "" {
 		return nil, fmt.Errorf("%s%s names no publisher role or data bucket", m.Hosted.URL, HostedWellKnownPath)
 	}
-	name, body, err := s.publishBody(ctx, sum, m.Name)
+	name, body, missing, err := s.publishBody(ctx, sum, m.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +135,7 @@ func (s *Service) PublishSummary(ctx context.Context, sum *WorkspaceSummary) (*P
 	if err := put.PutSummary(putCtx, wk.DataBucket, key, body); err != nil {
 		return nil, fmt.Errorf("publish summary to s3://%s/%s: %w", wk.DataBucket, key, err)
 	}
-	return &PublishResult{URI: "s3://" + wk.DataBucket + "/" + key, GeneratedAt: sum.GeneratedAt}, nil
+	return &PublishResult{URI: "s3://" + wk.DataBucket + "/" + key, GeneratedAt: sum.GeneratedAt, Incomplete: missing}, nil
 }
 
 // sessionSafe keeps the characters an STS role session name allows, cut
@@ -137,7 +159,8 @@ const RunEndPublishTimeout = 30 * time.Second
 // the workspace is a local-warehouse workspace with a hosted block
 // (ADR-032 section 2, "pushed from the Mac"). It returns (nil, nil) when
 // there is nothing to publish. `clavesa pipeline run` calls it after a
-// local run, failed or not; its error never changes the run's result.
+// local run, failed or not, and exits non-zero when it fails or is
+// incomplete.
 func (s *Service) PublishAfterRun(ctx context.Context) (*PublishResult, error) {
 	m, err := s.loadManifest()
 	if err != nil || m == nil || !m.Hosted.IsLocal() {
@@ -291,20 +314,21 @@ const PutTimeout = 15 * time.Second
 
 // PublishBody is the exact object --publish uploads (summary, drill and
 // snapshot, within the cap, no path on the Mac), for a test bench such as
-// make hosted-local to serve without S3. Nothing is uploaded.
-func (s *Service) PublishBody(ctx context.Context, sum *WorkspaceSummary) ([]byte, error) {
+// make hosted-local to serve without S3, and what is missing from it
+// (PublishResult.Incomplete). Nothing is uploaded.
+func (s *Service) PublishBody(ctx context.Context, sum *WorkspaceSummary) ([]byte, []string, error) {
 	m, err := s.loadManifest()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, body, err := s.publishBody(ctx, sum, m.Name)
-	return body, err
+	_, body, missing, err := s.publishBody(ctx, sum, m.Name)
+	return body, missing, err
 }
 
-// publishBody marshals what a publish uploads and the name it is stored
-// under.
-func (s *Service) publishBody(ctx context.Context, sum *WorkspaceSummary, fallbackName string) (string, []byte, error) {
-	name := sum.Name
+// publishBody marshals what a publish uploads, the name it is stored under
+// and what is missing from it.
+func (s *Service) publishBody(ctx context.Context, sum *WorkspaceSummary, fallbackName string) (name string, body []byte, missing []string, err error) {
+	name = sum.Name
 	if name == "" {
 		name = fallbackName
 	}
@@ -316,9 +340,11 @@ func (s *Service) publishBody(ctx context.Context, sum *WorkspaceSummary, fallba
 		withDrill.Drill = s.SummaryDrill(ctx, sum)
 		sum = &withDrill
 	}
-	body, err := marshalWithinCap(sum, PublishMaxBytes)
-	if err != nil {
-		return "", nil, err
+	if sum.Drill != nil && sum.Drill.Snapshot != nil {
+		missing = sum.Drill.Snapshot.incomplete
+	}
+	if body, err = marshalWithinCap(sum, PublishMaxBytes); err != nil {
+		return "", nil, nil, err
 	}
 	// No path on the Mac leaves it (ADR-032; slice 5 review, finding 4):
 	// a snapshot whose bytes still name the workspace root is dropped.
@@ -326,9 +352,9 @@ func (s *Service) publishBody(ctx context.Context, sum *WorkspaceSummary, fallba
 		cp, d := *sum, *sum.Drill
 		d.Snapshot, cp.Drill = nil, &d
 		if body, err = marshalWithinCap(&cp, PublishMaxBytes); err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
-		fmt.Fprintf(os.Stderr, "Hosted: snapshot not published: it named a path on this machine\n")
+		missing = append([]string{"the whole snapshot, it named a path on this machine"}, missing...)
 	}
-	return name, body, nil
+	return name, body, missing, nil
 }

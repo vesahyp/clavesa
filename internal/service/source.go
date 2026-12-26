@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -460,6 +461,17 @@ func (s *Service) AttachSource(dir, name, toNode, alias string) error {
 		sourceInputs[alias] = resolved
 	default:
 		inputs[alias] = sentinel
+	}
+
+	// Checked before the write, so a refused attach leaves main.tf as it was.
+	next := map[string]interface{}{}
+	if existing, ok := node.Config["source_inputs"].(map[string]interface{}); ok {
+		maps.Copy(next, existing)
+	}
+	next[alias] = "sources." + name
+	node.Config["source_inputs"] = next // the parsed graph shares this map
+	if err := s.validatePositionAliases(&g); err != nil {
+		return err
 	}
 
 	attrs := map[string]fileops.AttributeValue{}

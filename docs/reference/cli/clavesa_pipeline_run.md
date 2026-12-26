@@ -38,9 +38,10 @@ else ~/.local/state/clavesa/runs. The run ends with a short phase table;
 A local-warehouse workspace that has joined a hosted UI (clavesa workspace
 hosted enable) ends every local run, failed or not, by publishing its
 summary to the hosted UI (as clavesa workspace summary --publish does).
-This is best effort: a failed publish prints one line on stderr and never
-changes the run's exit code or output. --no-publish or CLAVESA_NO_PUBLISH=1
-turns it off.
+When the publish fails, or a part of it could not be read or ran out of time,
+the command says what is missing on stderr and exits non-zero; the parts that
+finished are published, and the run's own record and --json output keep the
+pipeline's result. --no-publish or CLAVESA_NO_PUBLISH=1 turns it off.
 
 Pipeline directory:
   Pass the pipeline directory as the first argument, relative to the

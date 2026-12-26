@@ -1,4 +1,4 @@
-.PHONY: setup dev build build-bin gsc-oauth-check gsc-client-to-ssm gsc-google-setup gsc-web-check release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook gsc-e2e release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-ws-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check
+.PHONY: setup dev build build-bin gsc-oauth-check gsc-client-to-ssm gsc-google-setup gsc-web-check release-bin test-bots-spark build-ui build-runner push-runner sync-runner sync-modules test test-go test-go-race fuzz-segments test-cli test-runner test-runner-py smoke-cloud smoke-cloud-setup verify-readme verify-cookbook gsc-e2e release-gates release-check release-public sync-public validate-examples docs-cli shadow-compare test-stream smoke-kinesis ui-phone-shots ui-icons ui-app-check ui-nav-shots ui-dashboard-shots ui-chart-motion ui-segments-shots hosted-local hosted-init hosted-plan hosted-apply hosted-outputs hosted-deploy-spa hosted-add-user hosted-viewer hosted-build-lambda hosted-tracking-check hosted-column-check hosted-local-ws-check hosted-live-check hosted-nav-rows-check hosted-ws-check hosted-segment-steps-check hosted-segment-cloud-check segment-steps-reference hosted-segment-props-check segment-props-reference ui-day-windows-check ui-chart-logic-check ui-time-range-check errors segment-language-check tracker-scroll-check segment-people-check segment-members-check ui-heatmap-check ui-picker-check
 
 # Where a dev build goes. In clavesa-dev (the tree with site/), bin/clavesa
 # is the released binary that the nightly jobs of clavesa.dev and the other
@@ -450,6 +450,14 @@ gsc-e2e: $(if $(SKIP_BUILD),,build) .venv-tools ## Run only the search-console c
 dashboard-shots: ## Desktop + iPhone 16 shots of one dashboard, each widget must draw a chart, 0 console errors → .shots/dashboard/<slug>/ (BASE_URL=<a running clavesa ui> SLUG=<dashboard>)
 	cd ui && npx playwright install chromium
 	node ui/scripts/dashboard-shots.mjs
+
+ui-heatmap-check: ## Heatmaps of one dashboard on an iPhone 16, by touch: a tap names the cell's column, row and value and marks it and only it, a second tap keeps it, cells at least 24 by 28 px, no sideways page scroll → .shots/heatmap/<slug>/ (BASE_URL=<a running clavesa ui or make hosted-local> SLUG=<dashboard> WS=<workspace>, only behind hosted-local)
+	cd ui && npx playwright install chromium
+	node ui/scripts/heatmap-tap-check.mjs
+
+ui-picker-check: ## A dashboard's select filter by touch on small phones, upright and on the side: the open list stays inside the screen, and its first, middle and last option can be scrolled to and picked (BASE_URL=<a running clavesa ui or make hosted-local> SLUG=<dashboard> LABEL=<filter label> WS=<workspace>, only behind hosted-local)
+	cd ui && npx playwright install chromium
+	node ui/scripts/picker-touch-check.mjs
 
 gsc-oauth-check: ## Ask Google whether the OAuth client (CLAVESA_GOOGLE_CLIENT_ID, a Desktop app client) accepts the loopback redirect http://127.0.0.1:53682/callback; GSC_REDIRECTS adds more addresses
 	@./scripts/gsc-oauth-check.sh

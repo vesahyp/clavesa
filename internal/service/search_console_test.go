@@ -138,6 +138,103 @@ func TestSyncOrchestrationSearchConsoleARN(t *testing.T) {
 	}
 }
 
+// Two inputs whose position is kept per alias (search-console, s3 with
+// partitions) under one alias share it, so attach, sync and run refuse
+// them; attach leaves the pipeline as it was.
+func TestPositionAliasesAreUnique(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ first, second string }{
+		"two properties":        {"gsc1", "gsc2"},
+		"two partitioned s3":    {"s3a", "s3b"},
+		"one of each kind":      {"gsc1", "s3b"},
+		"one of each, s3 first": {"s3a", "gsc2"},
+		"one source read twice": {"s3a", "s3a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testPositionAliasClash(t, c.first, c.second)
+		})
+	}
+}
+
+func testPositionAliasClash(t *testing.T, one, two string) {
+	ws, dir := pipelineForAttachTest(t)
+	mainTF := filepath.Join(ws, dir, "main.tf")
+	body, err := os.ReadFile(mainTF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := "\nmodule \"t2\" {\n  source = \"github.com/vesahyp/clavesa//modules/transform/aws?ref=v0.18.0\"\n  name   = \"t2\"\n  sql    = \"SELECT 1\"\n}\n"
+	if err := os.WriteFile(mainTF, append(body, second...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(ws)
+	addGoogleCred(t, svc, "gsc", gscARN)
+	for _, spec := range []SourceSpec{
+		{Name: "gsc1", Kind: "search-console", SiteURL: "sc-domain:one.example", Credentials: "gsc"},
+		{Name: "gsc2", Kind: "search-console", SiteURL: "sc-domain:two.example", Credentials: "gsc"},
+		{Name: "s3a", Kind: "s3", Bucket: "b", Prefix: "a/", Format: "parquet", Partitions: []string{"year", "month"}},
+		{Name: "s3b", Kind: "s3", Bucket: "b", Prefix: "b/", Format: "parquet", Partitions: []string{"day"}},
+		{Name: "flat", Kind: "s3", Bucket: "b", Prefix: "c/", Format: "parquet"},
+	} {
+		if _, err := svc.AddSource(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.AttachSource(dir, one, "t1", "gsc"); err != nil {
+		t.Fatalf("first attach: %v", err)
+	}
+	before, _ := os.ReadFile(mainTF)
+	for _, source := range []string{two, one} { // another source, and the same one again
+		err := svc.AttachSource(dir, source, "t2", "gsc")
+		if err == nil || !strings.Contains(err.Error(), `share the alias "gsc"`) || !strings.Contains(err.Error(), `"t2"`) {
+			t.Errorf("attach %s to t2 as gsc = %v, want a refusal that names the alias and the transforms", source, err)
+		}
+	}
+	if after, _ := os.ReadFile(mainTF); string(after) != string(before) {
+		t.Errorf("a refused attach changed main.tf:\n%s", after)
+	}
+
+	// Written by hand: sync and run refuse it too.
+	clash := strings.Replace(string(before), `name   = "t2"`, "name   = \"t2\"\n  inputs = { gsc = \"sources."+two+"\" }", 1)
+	if clash == string(before) {
+		t.Fatalf("main.tf has no t2 to edit:\n%s", before)
+	}
+	if err := os.WriteFile(mainTF, []byte(clash), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SyncOrchestration(dir, ""); err == nil || !strings.Contains(err.Error(), "share the alias") {
+		t.Errorf("sync = %v, want a refusal", err)
+	}
+	if _, err := svc.prepareRun(dir); err == nil || !strings.Contains(err.Error(), "share the alias") {
+		t.Errorf("run = %v, want a refusal", err)
+	}
+
+	// The way out that the message names: an attach alone keeps the old
+	// input and is refused again, detach first and it works.
+	err = svc.AttachSource(dir, two, "t2", "own")
+	if err == nil || !strings.Contains(err.Error(), "source detach <pipeline> --to t2 --as gsc") {
+		t.Errorf("attach beside the clash = %v, want a refusal that names the detach", err)
+	}
+	if err := svc.DetachInput(dir, "t2", "gsc"); err != nil {
+		t.Errorf("detach: %v", err)
+	}
+	if err := svc.AttachSource(dir, two, "t2", "own"); err != nil {
+		t.Errorf("attach after the detach: %v", err)
+	}
+
+	if err := os.WriteFile(mainTF, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A source without partitions keeps no position, so it may share a name.
+	if err := svc.AttachSource(dir, "flat", "t2", "gsc"); err != nil {
+		t.Errorf("an s3 source without partitions under the same alias: %v", err)
+	}
+	if err := svc.AttachSource(dir, two, "t2", "own"); err != nil {
+		t.Errorf("an alias of its own: %v", err)
+	}
+}
+
 // TestPreviewRegistrySourceSearchConsole: preview goes through the
 // search-console fetch (the runner's module, 7 days) instead of refusing
 // the credentialed source, and pages its rows.

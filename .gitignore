@@ -42,3 +42,6 @@ __pycache__/
 
 # make gsc-google-setup: the Chrome profile, state and masked screenshots
 /.google-setup/
+
+# site/infra: the Lambda zip of the interest notify function (archive_file)
+site/infra/.build/

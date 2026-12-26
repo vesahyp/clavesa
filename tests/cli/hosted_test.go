@@ -189,14 +189,15 @@ func TestWorkspaceHostedLocal(t *testing.T) {
 	}
 	offOut, offErr, offCode := runPipeline("--no-publish")
 	onOut, onErr, onCode := runPipeline()
-	if strings.Contains(offErr, "Hosted:") {
+	if strings.Contains(strings.ToLower(offErr), "hosted:") {
 		t.Errorf("--no-publish still published:\n%s", offErr)
 	}
-	if strings.Count(onErr, "Hosted: summary not published") != 1 {
+	if strings.Count(onErr, "hosted: summary not published") != 1 {
 		t.Errorf("want one stderr line for the failed publish:\n%s", onErr)
 	}
-	if onCode != offCode {
-		t.Errorf("exit code with the failed publish = %d, without the publish = %d", onCode, offCode)
+	// A nightly job sees a failed publish by the exit code alone.
+	if offCode != 0 || onCode != 1 {
+		t.Errorf("exit code with the failed publish = %d, want 1; without the publish = %d, want 0", onCode, offCode)
 	}
 	if (offOut == "") != (onOut == "") || (offOut != "" && !json.Valid([]byte(onOut))) {
 		t.Errorf("stdout changed by the publish:\n--no-publish: %s\npublish: %s", offOut, onOut)

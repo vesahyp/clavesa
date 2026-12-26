@@ -128,3 +128,30 @@ name.
 4. The option lists have their own field (`options`), apart from
    `widgets`: a hosted server older than this answers any query it finds
    in `widgets` and ignores the picked value, so it must not find them.
+
+## Update 2026-12-26 (time, and what an incomplete publish is)
+
+This replaces the fixed 180 s above, and the rule that a failed publish
+never changes the exit code of a run.
+
+A workspace of all sites has 127 queries in its snapshot. On a quiet Mac
+they fit in 180 s, on a loaded one they do not, and the picks are last, so
+a picked site had no result while the run exited 0.
+
+1. The snapshot has 180 s, plus 10 s for each query and each catalog
+   table. The limit stops a run that hangs. It no longer decides how much
+   of a workspace is published.
+2. Four queries run at once, in the same order as before (headlines first,
+   picks last). In the local query worker, Delta rebuilds a table's file
+   list in 4 tasks, not its default 50: that was most of the work of a
+   query on a small table. The same 127 queries took 166 s one at a time,
+   135 s four at a time, and 80 s with both, on a loaded Mac, with the same
+   results.
+3. A publish is incomplete when a query or a read failed, time ran out, or
+   the snapshot was dropped because it named a path on the Mac. What
+   finished is published, and `pipeline run` and `workspace summary
+   --publish` name the rest and exit non-zero, as they do when the publish
+   fails. What a fixed limit leaves out (the 2 MB cap, the first 50 values
+   of a control, a control with no default) stays a note.
+4. The run's own record keeps the result of the pipeline: its tables are
+   written and right, and the next run must not treat them as failed.

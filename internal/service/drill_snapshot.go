@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vesahyp/clavesa/internal/dashboardsql"
@@ -59,6 +62,10 @@ type DrillSnapshot struct {
 	Events []EventExtract `json:"events,omitempty"`
 	// Notes say what was left out and why.
 	Notes []string `json:"notes,omitempty"`
+	// incomplete is the notes about parts that failed or ran out of time,
+	// not those a fixed cap leaves out: the publish reports them
+	// (PublishResult.Incomplete).
+	incomplete []string
 }
 
 // SnapshotLimit is how many snapshots per table the drill keeps, the
@@ -134,52 +141,133 @@ func (s *Service) WithCatalogSnapshot(fn CatalogSnapshotFunc) *Service {
 	return s
 }
 
-// SnapshotBudget bounds the snapshot's time, apart from the summary's:
-// what is not done by then is left out with a note, and the summary is
-// published anyway (slice 5 review, finding 3). 60 s: on a local
-// warehouse each dataset is a Spark query of a few seconds, and 15 s
-// covered the catalog and one dashboard at most, so a segment source
-// (ADR-037) was never reached. 180 s since 2026-12-20 (ADR-045): a site
-// workspace with three dashboards over two pipelines ran out at 60 s and
-// left two headline datasets out. A var for tests.
-var SnapshotBudget = 180 * time.Second
+// The snapshot's time, apart from the summary's: SnapshotBudget for the
+// start of Spark and the parts before the dashboards, and SnapshotQueryBudget
+// more for each dashboard query and table sample, so the limit fits the
+// workspace (2026-12-26: a fixed 180 s was too short for 127 queries on a
+// loaded Mac). It only stops a run that hangs. What is not done by then is
+// left out, the rest is published anyway (slice 5 review, finding 3), and the
+// publish reports itself incomplete. Vars for tests.
+var (
+	SnapshotBudget      = 180 * time.Second
+	SnapshotQueryBudget = 10 * time.Second
+)
+
+// snapshotWorkers is how many of the snapshot's queries run at once, on the
+// one warm Spark worker. A var for tests.
+var snapshotWorkers = 4
+
+// snapshotRun is one build of a snapshot: its context, whose time grows with
+// the queries it is given, and what it could not publish.
+type snapshotRun struct {
+	ctx      context.Context
+	snap     *DrillSnapshot
+	deadline time.Time
+	timer    *time.Timer
+}
+
+// allow gives the run the time of n more queries.
+func (r *snapshotRun) allow(n int) {
+	r.deadline = r.deadline.Add(time.Duration(n) * SnapshotQueryBudget)
+	r.timer.Reset(time.Until(r.deadline))
+}
+
+// note records what the snapshot leaves out by design.
+func (r *snapshotRun) note(msg string) { r.snap.Notes = append(r.snap.Notes, msg) }
+
+// fail records what should have been published and was not.
+func (r *snapshotRun) fail(msg string) {
+	r.note(msg)
+	r.snap.incomplete = append(r.snap.incomplete, msg)
+}
+
+func (r *snapshotRun) outOfTime(what string) bool {
+	if r.ctx.Err() == nil {
+		return false
+	}
+	r.fail(what + " left out: the snapshot ran out of its time")
+	return true
+}
+
+// each runs fn for 0 to n-1, snapshotWorkers at a time and started in order.
+// fn returns an error for what could not be read; what(i) names it. Errors are
+// recorded in order, those from running out of time as one.
+func (r *snapshotRun) each(n int, what func(i int) string, fn func(i int) error) {
+	r.allow(n)
+	errs := make([]error, n)
+	late := make([]bool, n)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, snapshotWorkers) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				if r.ctx.Err() != nil {
+					late[i] = true
+					continue
+				}
+				errs[i] = fn(i)
+				late[i] = errs[i] != nil && r.ctx.Err() != nil
+			}
+		}()
+	}
+	wg.Wait()
+	firstLate, lates := "", 0
+	for i := range n {
+		switch {
+		case late[i]:
+			if lates == 0 {
+				firstLate = what(i)
+			}
+			lates++
+		case errs[i] != nil:
+			r.fail(what(i) + ": " + errs[i].Error())
+		}
+	}
+	if lates > 1 {
+		firstLate += fmt.Sprintf(" and %d more", lates-1)
+	}
+	if lates > 0 {
+		r.fail(firstLate + " left out: the snapshot ran out of its time")
+	}
+}
 
 // drillSnapshot builds the snapshot of a local-warehouse workspace, or nil
 // when the workspace has not turned it on (hosted.snapshot, ADR-036: off
 // unless set). Each part that fails or runs out of time is left
-// out with a note; the publish never fails here.
+// out with a note and listed in incomplete; the rest is still published.
 func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapshot {
 	m, _ := workspace.Load(s.workspace)
 	if m == nil || m.Hosted == nil || !m.Hosted.Snapshot {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), SnapshotBudget)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	snap := &DrillSnapshot{At: now.UTC().Format(time.RFC3339)}
-	outOfTime := func(what string) bool {
-		if ctx.Err() == nil {
-			return false
-		}
-		snap.Notes = append(snap.Notes, what+" left out: the snapshot ran out of its time")
-		return true
-	}
+	r := &snapshotRun{ctx: ctx, snap: snap, deadline: time.Now().Add(SnapshotBudget), timer: time.AfterFunc(SnapshotBudget, cancel)}
+	defer r.timer.Stop()
 
 	var tables []CatalogTableRef
-	if s.catalogSnapshotFn != nil && !outOfTime("the catalog") {
+	if s.catalogSnapshotFn != nil {
 		cat, refs, err := s.catalogSnapshotFn(ctx)
+		if err == nil {
+			cat, err = scrubPaths(cat, s.workspace)
+		}
 		if err != nil {
-			snap.Notes = append(snap.Notes, "catalog not published: "+err.Error())
-		} else if cat, err = scrubPaths(cat, s.workspace); err != nil {
-			snap.Notes = append(snap.Notes, "catalog not published: "+err.Error())
+			if !r.outOfTime("the catalog") {
+				r.fail("catalog not published: " + err.Error())
+			}
 		} else {
 			snap.Catalog, tables = cat, refs
+			r.allow(len(tables)) // each may be an event source
 		}
 	}
 	if len(tables) > 0 && s.dashResolver != nil {
 		if prov, err := s.dashResolver.ForWarehouse(workspace.WarehouseLocal); err == nil {
 			snap.Snapshots = map[string]*observability.SnapshotsResult{}
 			for _, t := range tables {
-				if outOfTime("table snapshots") {
+				if r.outOfTime("table snapshots") {
 					break
 				}
 				res, err := prov.Snapshots(ctx, observability.SnapshotsQuery{Database: t.Database, Table: t.Table, PipelineDir: t.Dir, Limit: SnapshotLimit})
@@ -191,15 +279,20 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 		}
 	}
 
-	boards := s.snapshotDashboards(ctx, snap, now, outOfTime)
+	boards := s.snapshotDashboards(r, now)
 	// Event sources (ADR-038) last: the dashboards and table snapshots
 	// were published before them and keep their time, and at the cap the
 	// oldest events go first (marshalWithinCap).
-	if len(tables) > 0 && !outOfTime("segment events") {
-		ex, notes, err := s.BuildEventExtracts(ctx)
-		snap.Notes = append(snap.Notes, notes...)
+	if len(tables) > 0 && !r.outOfTime("segment events") {
+		ex, notes, failed, err := s.buildEventExtracts(ctx)
+		for _, n := range notes {
+			r.note(n)
+		}
+		for _, f := range failed {
+			r.fail(f)
+		}
 		if err != nil {
-			snap.Notes = append(snap.Notes, "segment events not published: "+err.Error())
+			r.fail("segment events not published: " + err.Error())
 		} else {
 			snap.Events = ex
 		}
@@ -207,11 +300,11 @@ func (s *Service) drillSnapshot(ctx context.Context, now time.Time) *DrillSnapsh
 	// The sample rows of the output tables come last: a slow sample never
 	// pushes a dashboard widget or an event extract out (ADR-046).
 	if len(tables) > 0 {
-		s.snapshotSamples(ctx, snap, tables, outOfTime)
+		s.snapshotSamples(r, tables)
 	}
 	// The select controls' option lists and the results for their other
 	// values are the most queries, so they run after everything else.
-	s.snapshotPicks(ctx, snap, s.snapshotOptions(ctx, snap, boards, outOfTime), outOfTime)
+	s.snapshotPicks(r, s.snapshotOptions(r, boards))
 	return snap
 }
 
@@ -223,7 +316,7 @@ const DrillSampleRows = 20
 // the provider call the local table page uses (GET /data/table). A table
 // whose rows name the workspace root on the Mac is left out with a note, so
 // no path leaves the Mac.
-func (s *Service) snapshotSamples(ctx context.Context, snap *DrillSnapshot, tables []CatalogTableRef, outOfTime func(string) bool) {
+func (s *Service) snapshotSamples(r *snapshotRun, tables []CatalogTableRef) {
 	if s.dashResolver == nil {
 		return
 	}
@@ -231,27 +324,37 @@ func (s *Service) snapshotSamples(ctx context.Context, snap *DrillSnapshot, tabl
 	if err != nil {
 		return
 	}
-	abs, _ := filepath.Abs(s.workspace)
+	var outputs []CatalogTableRef
 	for _, t := range tables {
-		if !t.Output {
-			continue
+		if t.Output {
+			outputs = append(outputs, t)
 		}
-		if outOfTime("sample rows of " + t.Database + "." + t.Table) {
-			return
-		}
-		res, err := prov.SampleTable(ctx, observability.SampleTableQuery{Database: t.Database, Table: t.Table, PipelineDir: t.Dir, Limit: DrillSampleRows})
+	}
+	name := func(i int) string { return outputs[i].Database + "." + outputs[i].Table }
+	results := make([]*observability.SampleTableResult, len(outputs))
+	r.each(len(outputs), func(i int) string { return "sample rows of " + name(i) }, func(i int) error {
+		t := outputs[i]
+		res, err := prov.SampleTable(r.ctx, observability.SampleTableQuery{Database: t.Database, Table: t.Table, PipelineDir: t.Dir, Limit: DrillSampleRows})
 		if err != nil || res == nil {
-			snap.Notes = append(snap.Notes, fmt.Sprintf("sample rows of %s.%s not published: the read failed", t.Database, t.Table))
+			// The error itself may name a path on this machine.
+			return errors.New("not published, the read failed")
+		}
+		results[i] = res
+		return nil
+	})
+	abs, _ := filepath.Abs(s.workspace)
+	for i, res := range results {
+		if res == nil {
 			continue
 		}
 		if b, err := json.Marshal(res); err != nil || (abs != "" && strings.Contains(string(b), abs)) {
-			snap.Notes = append(snap.Notes, fmt.Sprintf("sample rows of %s.%s left out: they name a path on this machine", t.Database, t.Table))
+			r.note(fmt.Sprintf("sample rows of %s left out: they name a path on this machine", name(i)))
 			continue
 		}
-		if snap.Samples == nil {
-			snap.Samples = map[string]*observability.SampleTableResult{}
+		if r.snap.Samples == nil {
+			r.snap.Samples = map[string]*observability.SampleTableResult{}
 		}
-		snap.Samples[t.Database+"."+t.Table] = res
+		r.snap.Samples[name(i)] = res
 	}
 }
 
@@ -259,10 +362,11 @@ func (s *Service) snapshotSamples(ctx context.Context, snap *DrillSnapshot, tabl
 // datasets of headline widgets (ADR-045) go first, across all dashboards,
 // so a snapshot that runs out of time leaves out the others. It
 // returns the dashboards with their defaults, for snapshotOptions.
-func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, now time.Time, outOfTime func(string) bool) []pickBoard {
+func (s *Service) snapshotDashboards(r *snapshotRun, now time.Time) []pickBoard {
+	ctx, snap := r.ctx, r.snap
 	list, err := s.ListDashboards(ctx)
 	if err != nil {
-		snap.Notes = append(snap.Notes, "dashboards not published: "+err.Error())
+		r.fail("dashboards not published: " + err.Error())
 		return nil
 	}
 	type job struct {
@@ -276,6 +380,7 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 	for _, sum := range list {
 		d, err := s.GetDashboard(ctx, sum.Slug)
 		if err != nil {
+			r.fail(fmt.Sprintf("dashboard %s not published: %v", sum.Slug, err))
 			continue
 		}
 		params := map[string]string{}
@@ -296,29 +401,31 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 			}
 		}
 	}
+	// The segment source (ADR-037) keeps its session rows, up to
+	// SegmentSnapshotRows; a widget result keeps DrillWidgetRows.
+	isSegments := func(j job) bool { return j.d.Segments != nil && j.d.Segments.Dataset == j.ds.Name }
+	var jobs []job
+	var queries []snapshotQuery
 	for _, j := range append(first, rest...) {
-		ds := j.ds
-		if outOfTime(fmt.Sprintf("dashboard %s dataset %s", j.slug, ds.Name)) {
-			return nil
-		}
-		expanded, err := expandPlaceholders(ds.SQL, j.params)
+		what := fmt.Sprintf("dashboard %s dataset %s", j.slug, j.ds.Name)
+		expanded, err := expandPlaceholders(j.ds.SQL, j.params)
 		if err != nil {
-			snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", j.slug, ds.Name, err))
+			r.note(what + ": " + err.Error())
 			continue
 		}
-		// The segment source (ADR-037) keeps its session rows, up to
-		// SegmentSnapshotRows; a widget result keeps DrillWidgetRows.
-		isSegments := j.d.Segments != nil && j.d.Segments.Dataset == ds.Name
 		maxRows := DrillWidgetRows
-		if isSegments {
+		if isSegments(j) {
 			maxRows = SegmentSnapshotRows
 		}
-		res, err := s.Query(ctx, expanded, QueryOptions{Dir: ds.Dir, MaxRows: maxRows})
-		if err != nil {
-			snap.Notes = append(snap.Notes, fmt.Sprintf("dashboard %s dataset %s: %v", j.slug, ds.Name, err))
+		jobs = append(jobs, j)
+		queries = append(queries, snapshotQuery{what: what, dir: j.ds.Dir, sql: expanded, maxRows: maxRows})
+	}
+	for i, res := range s.snapshotQueries(r, queries) {
+		if res == nil {
 			continue
 		}
-		if isSegments {
+		j, ds := jobs[i], jobs[i].ds
+		if isSegments(j) {
 			if snap.Segments == nil {
 				snap.Segments = map[string]*observability.QueryResult{}
 			}
@@ -344,6 +451,26 @@ func (s *Service) snapshotDashboards(ctx context.Context, snap *DrillSnapshot, n
 		}
 	}
 	return boards
+}
+
+// snapshotQuery is one query of the snapshot; what names it in a note.
+type snapshotQuery struct {
+	what, dir, sql string
+	maxRows        int
+}
+
+// snapshotQueries runs qs and returns their results in order, nil for one
+// that failed or ran out of time (recorded in r).
+func (s *Service) snapshotQueries(r *snapshotRun, qs []snapshotQuery) []*observability.QueryResult {
+	out := make([]*observability.QueryResult, len(qs))
+	r.each(len(qs), func(i int) string { return qs[i].what }, func(i int) error {
+		res, err := s.Query(r.ctx, qs[i].sql, QueryOptions{Dir: qs[i].dir, MaxRows: qs[i].maxRows})
+		if err == nil {
+			out[i] = res
+		}
+		return err
+	})
+	return out
 }
 
 // pickBoard is a dashboard with its controls' defaults.
@@ -373,7 +500,45 @@ func (d *DrillSnapshot) addPick(key string, res *observability.QueryResult) {
 
 // snapshotOptions stores the option list of each select control and returns
 // the dataset runs its values need.
-func (s *Service) snapshotOptions(ctx context.Context, snap *DrillSnapshot, boards []pickBoard, outOfTime func(string) bool) []pickJob {
+func (s *Service) snapshotOptions(r *snapshotRun, boards []pickBoard) []pickJob {
+	// The option queries as the picker asks for them (no params).
+	type ref struct {
+		slug, control string
+	}
+	var refs []ref
+	var controls []DashboardControl
+	var queries []snapshotQuery
+	for _, b := range boards {
+		for _, c := range b.d.Controls {
+			if c.Type != "select" || strings.TrimSpace(c.SQL) == "" {
+				continue
+			}
+			what := fmt.Sprintf("dashboard %s control %s", b.slug, c.Name)
+			sql, err := expandPlaceholders(c.SQL, nil)
+			if err != nil {
+				r.note(what + ": " + err.Error())
+				continue
+			}
+			refs, controls = append(refs, ref{b.slug, c.Name}), append(controls, c)
+			queries = append(queries, snapshotQuery{what: what, dir: c.Dir, sql: sql, maxRows: DrillWidgetRows})
+		}
+	}
+	fromSQL := map[ref][]string{}
+	for i, res := range s.snapshotQueries(r, queries) {
+		if res == nil {
+			continue
+		}
+		if r.snap.Options == nil {
+			r.snap.Options = map[string]*observability.QueryResult{}
+		}
+		r.snap.Options[DashboardWidgetKey(controls[i].Dir, controls[i].SQL)] = res
+		for _, row := range res.Rows {
+			if len(row) > 0 {
+				fromSQL[refs[i]] = append(fromSQL[refs[i]], row[0])
+			}
+		}
+	}
+
 	var jobs []pickJob
 	for _, b := range boards {
 		values := map[string][]string{}
@@ -384,15 +549,8 @@ func (s *Service) snapshotOptions(ctx context.Context, snap *DrillSnapshot, boar
 			}
 			what := fmt.Sprintf("dashboard %s control %s", b.slug, c.Name)
 			list := c.Options
-			if strings.TrimSpace(c.SQL) != "" {
-				if outOfTime(what) {
-					return jobs
-				}
-				if fromSQL, err := s.snapshotOptionList(ctx, snap, c); err != nil {
-					snap.Notes = append(snap.Notes, what+": "+err.Error())
-				} else if len(fromSQL) > 0 {
-					list = fromSQL
-				}
+			if l := fromSQL[ref{b.slug, c.Name}]; len(l) > 0 {
+				list = l
 			}
 			seen := map[string]bool{"": true}
 			for _, v := range list {
@@ -400,7 +558,7 @@ func (s *Service) snapshotOptions(ctx context.Context, snap *DrillSnapshot, boar
 					continue
 				}
 				if len(seen) > DrillPickValues {
-					snap.Notes = append(snap.Notes, fmt.Sprintf("%s: only the first %d values have their results published", what, DrillPickValues))
+					r.note(fmt.Sprintf("%s: only the first %d values have their results published", what, DrillPickValues))
 					break
 				}
 				seen[v] = true
@@ -428,30 +586,6 @@ func (s *Service) snapshotOptions(ctx context.Context, snap *DrillSnapshot, boar
 	return jobs
 }
 
-// snapshotOptionList runs a control's option query as the picker asks for
-// it (no params), stores the result and returns its first column.
-func (s *Service) snapshotOptionList(ctx context.Context, snap *DrillSnapshot, c DashboardControl) ([]string, error) {
-	sql, err := expandPlaceholders(c.SQL, nil)
-	if err != nil {
-		return nil, err
-	}
-	res, err := s.Query(ctx, sql, QueryOptions{Dir: c.Dir, MaxRows: DrillWidgetRows})
-	if err != nil {
-		return nil, err
-	}
-	if snap.Options == nil {
-		snap.Options = map[string]*observability.QueryResult{}
-	}
-	snap.Options[DashboardWidgetKey(c.Dir, c.SQL)] = res
-	var out []string
-	for _, row := range res.Rows {
-		if len(row) > 0 {
-			out = append(out, row[0])
-		}
-	}
-	return out, nil
-}
-
 // readsControl says if sql reads the control and params sets every
 // placeholder of it. One that is not set was noted with the default's run.
 func readsControl(sql, control string, params map[string]string) bool {
@@ -467,25 +601,32 @@ func readsControl(sql, control string, params map[string]string) bool {
 
 // snapshotPicks runs jobs, skipping the results snap already holds. A value
 // that fails or runs out of time is left out with a note.
-func (s *Service) snapshotPicks(ctx context.Context, snap *DrillSnapshot, jobs []pickJob, outOfTime func(string) bool) {
+func (s *Service) snapshotPicks(r *snapshotRun, jobs []pickJob) {
+	snap := r.snap
+	seen := map[string]bool{}
+	var run []pickJob
+	var queries []snapshotQuery
 	for _, j := range jobs {
-		if snap.StoredResult(j.ds.Dir, j.ds.SQL, j.params) != nil {
-			continue
-		}
 		picks := SelectPicks(j.ds.SQL, j.params)
-		what := fmt.Sprintf("dashboard %s dataset %s for %v", j.slug, j.ds.Name, picks)
-		if outOfTime(what + " and the picks after it") {
-			return
-		}
-		sql, err := expandPlaceholders(j.ds.SQL, j.params)
-		var res *observability.QueryResult
-		if err == nil {
-			res, err = s.Query(ctx, sql, QueryOptions{Dir: j.ds.Dir, MaxRows: DrillWidgetRows})
-		}
-		if err != nil {
-			snap.Notes = append(snap.Notes, what+": "+err.Error())
+		pickKey := DashboardPickKey(j.ds.Dir, j.ds.SQL, picks)
+		if seen[pickKey] || snap.StoredResult(j.ds.Dir, j.ds.SQL, j.params) != nil {
 			continue
 		}
+		seen[pickKey] = true
+		what := fmt.Sprintf("dashboard %s dataset %s for %v", j.slug, j.ds.Name, picks)
+		sql, err := expandPlaceholders(j.ds.SQL, j.params)
+		if err != nil {
+			r.note(what + ": " + err.Error())
+			continue
+		}
+		run = append(run, j)
+		queries = append(queries, snapshotQuery{what: what, dir: j.ds.Dir, sql: sql, maxRows: DrillWidgetRows})
+	}
+	for i, res := range s.snapshotQueries(r, queries) {
+		if res == nil {
+			continue
+		}
+		j := run[i]
 		key := DashboardWidgetKey(j.ds.Dir, j.ds.SQL)
 		if _, known := snap.WidgetPicks[key]; !known {
 			// The default gave no result (none declared, or it failed): mark
@@ -495,7 +636,7 @@ func (s *Service) snapshotPicks(ctx context.Context, snap *DrillSnapshot, jobs [
 			}
 			snap.WidgetPicks[key] = map[string]string{}
 		}
-		snap.addPick(DashboardPickKey(j.ds.Dir, j.ds.SQL, picks), res)
+		snap.addPick(DashboardPickKey(j.ds.Dir, j.ds.SQL, SelectPicks(j.ds.SQL, j.params)), res)
 	}
 }
 

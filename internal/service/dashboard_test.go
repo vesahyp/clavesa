@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 // fakeProvider is a Provider stub for the dashboards tests: Query and
 // Exec are configurable/recording, the rest panic (unreached).
 type fakeProvider struct {
+	mu        sync.Mutex // querySQLs: the drill snapshot queries in parallel
 	execSQLs  []string
 	querySQLs []string
 	queryRes  *observability.QueryResult
@@ -55,7 +57,9 @@ type fakeProvider struct {
 }
 
 func (f *fakeProvider) Query(_ context.Context, q observability.QueryQuery) (*observability.QueryResult, error) {
+	f.mu.Lock()
 	f.querySQLs = append(f.querySQLs, q.SQL)
+	f.mu.Unlock()
 	if f.queryErr != nil {
 		return nil, f.queryErr
 	}
